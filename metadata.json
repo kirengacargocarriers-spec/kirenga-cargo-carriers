@@ -1,0 +1,6 @@
+{
+  "name": "Kirenga Cargo Carriers",
+  "description": "Cross-border cargo transportation, warehousing, shipment tracking, fleet, and logistics management platform serving Kenya, Uganda, Tanzania, Rwanda, and DRC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

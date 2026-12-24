@@ -1,0 +1,1418 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Identity & Validation Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptNum(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isSafeRef(val) {
+      return isStr(val, 4, 40) && val.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val == request.time;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerified() &&
+        request.auth.token.email == 'kirengacargocarriers@gmail.com';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasActiveUserDoc() {
+      return isSignedIn() &&
+        exists(userDocPath(request.auth.uid)) &&
+        get(userDocPath(request.auth.uid)).data.status == 'active';
+    }
+
+    function currentUserRole() {
+      return hasActiveUserDoc() ? get(userDocPath(request.auth.uid)).data.role : 'none';
+    }
+
+    function currentUserDept() {
+      return hasActiveUserDoc() ? get(userDocPath(request.auth.uid)).data.department : 'none';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (isVerified() && currentUserRole() == 'super_admin');
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (isVerified() && currentUserRole() == 'admin');
+    }
+
+    function isStaff() {
+      return isVerified() && currentUserRole() == 'staff';
+    }
+
+    function isStaffOrAdmin() {
+      return isAdmin() || isStaff();
+    }
+
+    function hasDriverRole() {
+      return isStaff() && (
+        currentUserDept() == 'drivers' ||
+        ('roleAssignments' in get(userDocPath(request.auth.uid)).data &&
+         get(userDocPath(request.auth.uid)).data.roleAssignments.driverEnabled == true)
+      );
+    }
+
+    function isDept(dept) {
+      return isStaff() && currentUserDept() == dept;
+    }
+
+    function isFinanceOrAdmin() {
+      return isAdmin() || isDept('finance') || isDept('management');
+    }
+
+    function isOpsOrDispatchOrAdmin() {
+      return isAdmin() || isDept('operations') || isDept('dispatch') || isDept('fleet_management') || isDept('warehouse') || isDept('documentation') || isDept('management');
+    }
+
+    function isComplianceOrAdmin() {
+      return isAdmin() || isDept('compliance') || isDept('fleet_management') || isDept('management');
+    }
+
+    function isSupportOrAdmin() {
+      return isAdmin() || isDept('customer_support') || isDept('operations') || isDept('management');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function hasValidInviteForRole(data) {
+      return 'inviteId' in data &&
+        isValidId(data.inviteId) &&
+        exists(/databases/$(database)/documents/user_invites/$(data.inviteId)) &&
+        get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.status == 'pending' &&
+        get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.role == data.role &&
+        get(/databases/$(database)/documents/user_invites/$(data.inviteId)).data.department == data.department;
+    }
+
+    function hasValidStaffInvitation(data) {
+      return 'inviteId' in data &&
+        isValidId(data.inviteId) &&
+        data.inviteId.matches('^inv_[a-f0-9]{40}$') &&
+        exists(/databases/$(database)/documents/staff_invitations/$(data.inviteId)) &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.status in ['pending', 'sent', 'delivered', 'opened'] &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.role == data.role &&
+        data.role != 'super_admin' &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.department == data.department &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.employmentCategory == data.employmentCategory &&
+        get(/databases/$(database)/documents/staff_invitations/$(data.inviteId)).data.initialAccountStatus == data.status;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    function isValidRoleAssignments(ra) {
+      return ra is map &&
+        ra.keys().hasOnly(['staffEnabled', 'driverEnabled']) &&
+        (!('staffEnabled' in ra) || ra.staffEnabled is bool) &&
+        (!('driverEnabled' in ra) || ra.driverEnabled is bool);
+    }
+
+    function isValidUser(d) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'department', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'companyName', 'photoUrl', 'role', 'department', 'status', 'permissions', 'inviteId', 'employeeId', 'employmentCategory', 'roleAssignments', 'jobTitle', 'responsibilities', 'lastLoginAt', 'createdAt', 'updatedAt']) &&
+        isValidId(d.uid) &&
+        isStr(d.email, 3, 160) &&
+        isStr(d.displayName, 1, 120) &&
+        isOptStr(d, 'phone', 40) &&
+        isOptStr(d, 'companyName', 120) &&
+        isOptStr(d, 'photoUrl', 600) &&
+        d.role in ['super_admin', 'admin', 'staff', 'customer'] &&
+        d.department in ['none', 'operations', 'dispatch', 'drivers', 'finance', 'warehouse', 'customer_support', 'management', 'fleet_management', 'documentation', 'compliance'] &&
+        d.status in ['active', 'suspended', 'pending', 'archived'] &&
+        (!('permissions' in d) || (d.permissions is list && d.permissions.size() <= 30 && (d.permissions.size() == 0 || d.permissions[0] is string))) &&
+        (!('responsibilities' in d) || (d.responsibilities is list && d.responsibilities.size() <= 30 && (d.responsibilities.size() == 0 || d.responsibilities[0] is string))) &&
+        isOptStr(d, 'inviteId', 128) &&
+        isOptStr(d, 'employeeId', 64) &&
+        (!('employmentCategory' in d) || d.employmentCategory in ['staff_only', 'driver_only', 'staff_and_driver']) &&
+        (!('roleAssignments' in d) || isValidRoleAssignments(d.roleAssignments)) &&
+        isOptStr(d, 'jobTitle', 100) &&
+        (!('lastLoginAt' in d) || d.lastLoginAt is timestamp) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidUserInvite(d) {
+      return d.keys().hasAll(['email', 'displayName', 'role', 'department', 'status', 'createdByUid', 'createdAt']) &&
+        d.keys().hasOnly(['email', 'displayName', 'role', 'department', 'permissions', 'status', 'createdByUid', 'createdAt']) &&
+        isStr(d.email, 3, 160) &&
+        isStr(d.displayName, 1, 120) &&
+        d.role in ['admin', 'staff', 'customer'] &&
+        d.department in ['none', 'operations', 'dispatch', 'drivers', 'finance', 'warehouse', 'customer_support', 'management', 'fleet_management', 'documentation', 'compliance'] &&
+        d.status in ['pending', 'accepted', 'revoked'] &&
+        (!('permissions' in d) || (d.permissions is list && d.permissions.size() <= 30 && (d.permissions.size() == 0 || d.permissions[0] is string))) &&
+        isValidId(d.createdByUid) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidCustomer(d) {
+      return d.keys().hasAll(['fullName', 'email', 'country', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['ownerUid', 'fullName', 'companyName', 'email', 'phone', 'country', 'city', 'address', 'status', 'createdAt', 'updatedAt']) &&
+        isOptStr(d, 'ownerUid', 128) &&
+        isStr(d.fullName, 2, 120) &&
+        isOptStr(d, 'companyName', 140) &&
+        isStr(d.email, 3, 160) &&
+        isOptStr(d, 'phone', 40) &&
+        d.country in ['Kenya', 'Uganda', 'Tanzania', 'Rwanda', 'Democratic Republic of Congo'] &&
+        isOptStr(d, 'city', 80) &&
+        isOptStr(d, 'address', 240) &&
+        d.status in ['active', 'suspended'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidStaff(d) {
+      return d.keys().hasAll(['employeeCode', 'fullName', 'email', 'department', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['uid', 'employeeId', 'employeeCode', 'fullName', 'email', 'phone', 'photoUrl', 'department', 'roleTitle', 'jobTitle', 'employmentType', 'employmentCategory', 'responsibilities', 'permissions', 'driverEnabled', 'stationCountry', 'residentialAddress', 'dateOfBirth', 'emergencyContactName', 'emergencyContactPhone', 'startDate', 'internalNotes', 'status', 'createdAt', 'updatedAt']) &&
+        isOptStr(d, 'uid', 128) &&
+        isOptStr(d, 'employeeId', 64) &&
+        isStr(d.employeeCode, 2, 40) &&
+        isStr(d.fullName, 2, 120) &&
+        isStr(d.email, 3, 160) &&
+        isOptStr(d, 'phone', 40) &&
+        isOptStr(d, 'photoUrl', 600) &&
+        d.department in ['operations', 'dispatch', 'drivers', 'finance', 'warehouse', 'customer_support', 'management', 'fleet_management', 'documentation', 'compliance'] &&
+        isOptStr(d, 'roleTitle', 100) &&
+        isOptStr(d, 'jobTitle', 100) &&
+        isOptStr(d, 'employmentType', 60) &&
+        (!('employmentCategory' in d) || d.employmentCategory in ['staff_only', 'driver_only', 'staff_and_driver']) &&
+        (!('responsibilities' in d) || (d.responsibilities is list && d.responsibilities.size() <= 30 && (d.responsibilities.size() == 0 || d.responsibilities[0] is string))) &&
+        (!('permissions' in d) || (d.permissions is list && d.permissions.size() <= 30 && (d.permissions.size() == 0 || d.permissions[0] is string))) &&
+        (!('driverEnabled' in d) || d.driverEnabled is bool) &&
+        isOptStr(d, 'stationCountry', 60) &&
+        isOptStr(d, 'residentialAddress', 240) &&
+        isOptStr(d, 'dateOfBirth', 30) &&
+        isOptStr(d, 'emergencyContactName', 120) &&
+        isOptStr(d, 'emergencyContactPhone', 40) &&
+        isOptStr(d, 'startDate', 30) &&
+        isOptStr(d, 'internalNotes', 1000) &&
+        d.status in ['active', 'suspended', 'on_leave', 'archived'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidBooking(d) {
+      return d.keys().hasAll(['bookingRef', 'trackingNumber', 'senderName', 'senderPhone', 'senderEmail', 'receiverName', 'receiverPhone', 'originCountry', 'originCity', 'pickupAddress', 'destinationCountry', 'destinationCity', 'cargoDescription', 'cargoCategory', 'weightKg', 'quantity', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['bookingRef', 'trackingNumber', 'customerUid', 'senderName', 'senderPhone', 'senderEmail', 'receiverName', 'receiverPhone', 'originCountry', 'originCity', 'pickupAddress', 'destinationCountry', 'destinationCity', 'deliveryAddress', 'cargoDescription', 'cargoCategory', 'weightKg', 'dimensions', 'quantity', 'preferredPickupDate', 'specialHandling', 'deliveryInstructions', 'declaredValueKes', 'documentUrl', 'status', 'shipmentId', 'createdAt', 'updatedAt']) &&
+        isSafeRef(d.bookingRef) &&
+        isSafeRef(d.trackingNumber) &&
+        isOptStr(d, 'customerUid', 128) &&
+        isStr(d.senderName, 2, 120) &&
+        isStr(d.senderPhone, 5, 40) &&
+        isStr(d.senderEmail, 3, 160) &&
+        isStr(d.receiverName, 2, 120) &&
+        isStr(d.receiverPhone, 5, 40) &&
+        isStr(d.originCountry, 2, 60) &&
+        isStr(d.originCity, 2, 80) &&
+        isStr(d.pickupAddress, 2, 240) &&
+        isStr(d.destinationCountry, 2, 60) &&
+        isStr(d.destinationCity, 2, 80) &&
+        isOptStr(d, 'deliveryAddress', 240) &&
+        isStr(d.cargoDescription, 3, 500) &&
+        isStr(d.cargoCategory, 2, 60) &&
+        d.weightKg is number && d.weightKg > 0 && d.weightKg <= 1000000 &&
+        isOptStr(d, 'dimensions', 80) &&
+        d.quantity is number && d.quantity >= 1 && d.quantity <= 100000 &&
+        isOptStr(d, 'preferredPickupDate', 30) &&
+        isOptStr(d, 'specialHandling', 300) &&
+        isOptStr(d, 'deliveryInstructions', 400) &&
+        isOptNum(d, 'declaredValueKes', 0, 500000000) &&
+        isOptStr(d, 'documentUrl', 600) &&
+        d.status in ['Booking Received', 'Pending Approval', 'Booking Confirmed', 'Cancelled'] &&
+        isOptStr(d, 'shipmentId', 128) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidShipment(d) {
+      return d.keys().hasAll(['trackingNumber', 'senderName', 'receiverName', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'cargoDescription', 'cargoCategory', 'weightKg', 'quantity', 'shippingChargeKes', 'paymentStatus', 'status', 'trackingSource', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['trackingNumber', 'bookingRef', 'bookingId', 'customerUid', 'senderName', 'senderPhone', 'senderEmail', 'receiverName', 'receiverPhone', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'cargoDescription', 'cargoCategory', 'weightKg', 'quantity', 'declaredValueKes', 'shippingChargeKes', 'paymentStatus', 'status', 'assignedVehicleId', 'assignedVehiclePlate', 'assignedDriverId', 'assignedDriverUid', 'assignedDriverName', 'expectedDeliveryDate', 'actualDeliveryDate', 'proofOfDeliveryUrl', 'photoUrls', 'deliveryNote', 'deliveryConfirmedByCustomer', 'lastLocation', 'trackingSource', 'createdAt', 'updatedAt']) &&
+        isSafeRef(d.trackingNumber) &&
+        isOptStr(d, 'bookingRef', 40) &&
+        isOptStr(d, 'bookingId', 128) &&
+        isOptStr(d, 'customerUid', 128) &&
+        isStr(d.senderName, 2, 120) &&
+        isOptStr(d, 'senderPhone', 40) &&
+        isOptStr(d, 'senderEmail', 160) &&
+        isStr(d.receiverName, 2, 120) &&
+        isOptStr(d, 'receiverPhone', 40) &&
+        isStr(d.originCountry, 2, 60) &&
+        isStr(d.originCity, 2, 80) &&
+        isStr(d.destinationCountry, 2, 60) &&
+        isStr(d.destinationCity, 2, 80) &&
+        isStr(d.cargoDescription, 2, 500) &&
+        isStr(d.cargoCategory, 2, 60) &&
+        d.weightKg is number && d.weightKg > 0 && d.weightKg <= 1000000 &&
+        d.quantity is number && d.quantity >= 1 && d.quantity <= 100000 &&
+        isOptNum(d, 'declaredValueKes', 0, 500000000) &&
+        d.shippingChargeKes is number && d.shippingChargeKes >= 0 && d.shippingChargeKes <= 500000000 &&
+        d.paymentStatus in ['Unpaid', 'Partially Paid', 'Pending Verification', 'Paid'] &&
+        d.status in ['Booking Received', 'Pending Approval', 'Booking Confirmed', 'Cargo Collected', 'Warehouse Received', 'Processing', 'Dispatched', 'In Transit', 'At Destination Facility', 'Out for Delivery', 'Delivered', 'Delivery Confirmed', 'Cancelled', 'On Hold'] &&
+        isOptStr(d, 'assignedVehicleId', 128) &&
+        isOptStr(d, 'assignedVehiclePlate', 40) &&
+        isOptStr(d, 'assignedDriverId', 128) &&
+        isOptStr(d, 'assignedDriverUid', 128) &&
+        isOptStr(d, 'assignedDriverName', 120) &&
+        isOptStr(d, 'expectedDeliveryDate', 40) &&
+        isOptStr(d, 'actualDeliveryDate', 40) &&
+        isOptStr(d, 'proofOfDeliveryUrl', 600) &&
+        (!('photoUrls' in d) || (d.photoUrls is list && d.photoUrls.size() <= 20)) &&
+        isOptStr(d, 'deliveryNote', 400) &&
+        isOptBool(d, 'deliveryConfirmedByCustomer') &&
+        isOptStr(d, 'lastLocation', 140) &&
+        d.trackingSource in ['operational_update', 'gps_device'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidTrackingEvent(d) {
+      return d.keys().hasAll(['trackingNumber', 'status', 'location', 'source', 'recordedByUid', 'recordedByName', 'recordedAt']) &&
+        d.keys().hasOnly(['shipmentId', 'trackingNumber', 'status', 'location', 'notes', 'source', 'lat', 'lng', 'recordedByUid', 'recordedByName', 'recordedAt']) &&
+        isOptStr(d, 'shipmentId', 128) &&
+        isSafeRef(d.trackingNumber) &&
+        isStr(d.status, 2, 60) &&
+        isStr(d.location, 2, 140) &&
+        isOptStr(d, 'notes', 400) &&
+        d.source in ['operational_update', 'gps_device'] &&
+        isOptNum(d, 'lat', -90, 90) &&
+        isOptNum(d, 'lng', -180, 180) &&
+        isValidId(d.recordedByUid) &&
+        isStr(d.recordedByName, 1, 120) &&
+        d.recordedAt is timestamp;
+    }
+
+    function isValidPublicTracking(d) {
+      return d.keys().hasAll(['trackingNumber', 'status', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'cargoCategory', 'weightKg', 'quantity', 'trackingSource', 'updatedAt']) &&
+        d.keys().hasOnly(['trackingNumber', 'bookingRef', 'shipmentId', 'status', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'cargoCategory', 'weightKg', 'quantity', 'estimatedDelivery', 'lastLocation', 'lastPublicNote', 'trackingSource', 'deliveryConfirmed', 'hasProofOfDelivery', 'updatedAt']) &&
+        isSafeRef(d.trackingNumber) &&
+        isOptStr(d, 'bookingRef', 40) &&
+        isOptStr(d, 'shipmentId', 128) &&
+        isStr(d.status, 2, 60) &&
+        isStr(d.originCountry, 2, 60) &&
+        isStr(d.originCity, 2, 80) &&
+        isStr(d.destinationCountry, 2, 60) &&
+        isStr(d.destinationCity, 2, 80) &&
+        isStr(d.cargoCategory, 2, 60) &&
+        d.weightKg is number && d.weightKg > 0 && d.weightKg <= 1000000 &&
+        d.quantity is number && d.quantity >= 1 && d.quantity <= 100000 &&
+        isOptStr(d, 'estimatedDelivery', 40) &&
+        isOptStr(d, 'lastLocation', 140) &&
+        isOptStr(d, 'lastPublicNote', 300) &&
+        d.trackingSource in ['operational_update', 'gps_device'] &&
+        isOptBool(d, 'deliveryConfirmed') &&
+        isOptBool(d, 'hasProofOfDelivery') &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPublicTrackingEvent(d) {
+      return d.keys().hasAll(['status', 'location', 'source', 'recordedAt']) &&
+        d.keys().hasOnly(['status', 'location', 'publicNote', 'source', 'recordedAt']) &&
+        isStr(d.status, 2, 60) &&
+        isStr(d.location, 2, 140) &&
+        isOptStr(d, 'publicNote', 300) &&
+        d.source in ['operational_update', 'gps_device'] &&
+        d.recordedAt is timestamp;
+    }
+
+    function isValidVehicle(d) {
+      return d.keys().hasAll(['registrationNumber', 'vehicleType', 'capacityTons', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['registrationNumber', 'vehicleType', 'makeModel', 'capacityTons', 'status', 'assignedDriverId', 'assignedDriverName', 'insuranceProvider', 'insuranceExpiry', 'inspectionDate', 'operatingLocation', 'mileageKm', 'gpsDeviceId', 'maintenanceNotes', 'imageUrl', 'createdAt', 'updatedAt']) &&
+        isStr(d.registrationNumber, 3, 32) &&
+        d.vehicleType in ['Prime Mover', 'Flatbed Trailer', 'Box Truck', 'Delivery Van', 'Refrigerated Truck', 'Tanker'] &&
+        isOptStr(d, 'makeModel', 80) &&
+        d.capacityTons is number && d.capacityTons > 0 && d.capacityTons <= 200 &&
+        d.status in ['Available', 'Assigned', 'On Route', 'Under Maintenance', 'Inactive'] &&
+        isOptStr(d, 'assignedDriverId', 128) &&
+        isOptStr(d, 'assignedDriverName', 120) &&
+        isOptStr(d, 'insuranceProvider', 100) &&
+        isOptStr(d, 'insuranceExpiry', 30) &&
+        isOptStr(d, 'inspectionDate', 30) &&
+        isOptStr(d, 'operatingLocation', 100) &&
+        isOptNum(d, 'mileageKm', 0, 10000000) &&
+        isOptStr(d, 'gpsDeviceId', 80) &&
+        isOptStr(d, 'maintenanceNotes', 400) &&
+        isOptStr(d, 'imageUrl', 600) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidDriver(d) {
+      return d.keys().hasAll(['fullName', 'licenseNumber', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['fullName', 'phone', 'email', 'licenseNumber', 'licenseExpiry', 'linkedUid', 'assignedVehicleId', 'assignedVehiclePlate', 'documentUrl', 'status', 'createdAt', 'updatedAt']) &&
+        isStr(d.fullName, 2, 120) &&
+        isOptStr(d, 'phone', 40) &&
+        isOptStr(d, 'email', 160) &&
+        isStr(d.licenseNumber, 3, 60) &&
+        isOptStr(d, 'licenseExpiry', 30) &&
+        isOptStr(d, 'linkedUid', 128) &&
+        isOptStr(d, 'assignedVehicleId', 128) &&
+        isOptStr(d, 'assignedVehiclePlate', 40) &&
+        isOptStr(d, 'documentUrl', 600) &&
+        d.status in ['Available', 'On Route', 'Off Duty', 'Suspended'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidRoute(d) {
+      return d.keys().hasAll(['code', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'baseRateKes', 'ratePerKgKes', 'active', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['code', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'borderPost', 'distanceKm', 'estTransitHours', 'baseRateKes', 'ratePerKgKes', 'currency', 'active', 'createdAt', 'updatedAt']) &&
+        isStr(d.code, 2, 30) &&
+        isStr(d.originCountry, 2, 60) &&
+        isStr(d.originCity, 2, 80) &&
+        isStr(d.destinationCountry, 2, 60) &&
+        isStr(d.destinationCity, 2, 80) &&
+        isOptStr(d, 'borderPost', 80) &&
+        isOptNum(d, 'distanceKm', 0, 20000) &&
+        isOptNum(d, 'estTransitHours', 0, 1000) &&
+        d.baseRateKes is number && d.baseRateKes >= 0 && d.baseRateKes <= 50000000 &&
+        d.ratePerKgKes is number && d.ratePerKgKes >= 0 && d.ratePerKgKes <= 100000 &&
+        isOptStr(d, 'currency', 10) &&
+        d.active is bool &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidOffice(d) {
+      return d.keys().hasAll(['name', 'country', 'city', 'officeType', 'active', 'createdAt']) &&
+        d.keys().hasOnly(['name', 'country', 'city', 'address', 'phone', 'email', 'officeType', 'active', 'createdAt']) &&
+        isStr(d.name, 2, 120) &&
+        isStr(d.country, 2, 60) &&
+        isStr(d.city, 2, 80) &&
+        isOptStr(d, 'address', 240) &&
+        isOptStr(d, 'phone', 40) &&
+        isOptStr(d, 'email', 160) &&
+        d.officeType in ['Headquarters', 'Regional Depot', 'Bonded Warehouse', 'Border Office'] &&
+        d.active is bool &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidInvoice(d) {
+      return d.keys().hasAll(['invoiceNumber', 'customerName', 'totalKes', 'paidKes', 'balanceKes', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['invoiceNumber', 'shipmentId', 'trackingNumber', 'customerUid', 'customerName', 'customerEmail', 'currency', 'subtotalKes', 'taxKes', 'totalKes', 'paidKes', 'balanceKes', 'dueDate', 'documentUrl', 'status', 'createdAt', 'updatedAt']) &&
+        isStr(d.invoiceNumber, 4, 40) &&
+        isOptStr(d, 'shipmentId', 128) &&
+        isOptStr(d, 'trackingNumber', 40) &&
+        isOptStr(d, 'customerUid', 128) &&
+        isStr(d.customerName, 2, 120) &&
+        isOptStr(d, 'customerEmail', 160) &&
+        isOptStr(d, 'currency', 10) &&
+        isOptNum(d, 'subtotalKes', 0, 500000000) &&
+        isOptNum(d, 'taxKes', 0, 100000000) &&
+        d.totalKes is number && d.totalKes >= 0 && d.totalKes <= 500000000 &&
+        d.paidKes is number && d.paidKes >= 0 && d.paidKes <= 500000000 &&
+        d.balanceKes is number && d.balanceKes >= 0 && d.balanceKes <= 500000000 &&
+        isOptStr(d, 'dueDate', 30) &&
+        isOptStr(d, 'documentUrl', 600) &&
+        d.status in ['Unpaid', 'Partially Paid', 'Paid', 'Overdue', 'Void'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPayment(d) {
+      return d.keys().hasAll(['customerName', 'amountKes', 'method', 'referenceCode', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['invoiceId', 'invoiceNumber', 'shipmentId', 'customerUid', 'customerName', 'amountKes', 'method', 'referenceCode', 'receiptUrl', 'status', 'verifiedByUid', 'verifiedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        isOptStr(d, 'invoiceId', 128) &&
+        isOptStr(d, 'invoiceNumber', 40) &&
+        isOptStr(d, 'shipmentId', 128) &&
+        isOptStr(d, 'customerUid', 128) &&
+        isStr(d.customerName, 2, 120) &&
+        d.amountKes is number && d.amountKes > 0 && d.amountKes <= 500000000 &&
+        d.method in ['mpesa_daraja', 'bank_transfer', 'cash', 'card'] &&
+        isStr(d.referenceCode, 2, 80) &&
+        isOptStr(d, 'receiptUrl', 600) &&
+        d.status in ['pending_verification', 'verified', 'rejected'] &&
+        isOptStr(d, 'verifiedByUid', 128) &&
+        isOptStr(d, 'verifiedByName', 120) &&
+        isOptStr(d, 'notes', 300) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidExpense(d) {
+      return d.keys().hasAll(['category', 'description', 'amountKes', 'expenseDate', 'recordedByUid', 'createdAt']) &&
+        d.keys().hasOnly(['category', 'description', 'amountKes', 'vehiclePlate', 'shipmentRef', 'recordedByUid', 'recordedByName', 'expenseDate', 'createdAt']) &&
+        d.category in ['Fuel', 'Driver Allowance', 'Maintenance', 'Border Clearance', 'Warehouse', 'Insurance', 'Other'] &&
+        isStr(d.description, 2, 240) &&
+        d.amountKes is number && d.amountKes > 0 && d.amountKes <= 500000000 &&
+        isOptStr(d, 'vehiclePlate', 40) &&
+        isOptStr(d, 'shipmentRef', 40) &&
+        isValidId(d.recordedByUid) &&
+        isOptStr(d, 'recordedByName', 120) &&
+        isStr(d.expenseDate, 4, 30) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidTicket(d) {
+      return d.keys().hasAll(['ticketNumber', 'customerName', 'customerEmail', 'subject', 'message', 'priority', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['ticketNumber', 'customerUid', 'customerName', 'customerEmail', 'subject', 'message', 'trackingNumber', 'attachmentUrl', 'priority', 'status', 'createdAt', 'updatedAt']) &&
+        isStr(d.ticketNumber, 3, 30) &&
+        isOptStr(d, 'customerUid', 128) &&
+        isStr(d.customerName, 2, 120) &&
+        isStr(d.customerEmail, 3, 160) &&
+        isStr(d.subject, 3, 160) &&
+        isStr(d.message, 5, 1000) &&
+        isOptStr(d, 'trackingNumber', 40) &&
+        isOptStr(d, 'attachmentUrl', 600) &&
+        d.priority in ['Low', 'Normal', 'High', 'Urgent'] &&
+        d.status in ['Open', 'In Progress', 'Resolved', 'Closed'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidNotification(d) {
+      return d.keys().hasAll(['title', 'message', 'channel', 'deliveryStatus', 'read', 'createdAt']) &&
+        d.keys().hasOnly(['recipientUid', 'recipientEmail', 'title', 'message', 'channel', 'deliveryStatus', 'read', 'createdAt']) &&
+        isOptStr(d, 'recipientUid', 128) &&
+        isOptStr(d, 'recipientEmail', 160) &&
+        isStr(d.title, 2, 140) &&
+        isStr(d.message, 2, 500) &&
+        d.channel in ['in_app', 'email', 'whatsapp'] &&
+        d.deliveryStatus in ['recorded', 'pending_provider', 'not_configured', 'failed'] &&
+        d.read is bool &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['actorUid', 'actorEmail', 'actorRole', 'action', 'entityType', 'summary', 'createdAt']) &&
+        d.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        isValidId(d.actorUid) &&
+        isStr(d.actorEmail, 3, 160) &&
+        isStr(d.actorRole, 2, 40) &&
+        isStr(d.action, 2, 100) &&
+        isStr(d.entityType, 2, 60) &&
+        isOptStr(d, 'entityId', 128) &&
+        isStr(d.summary, 2, 400) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidTestimonial(d) {
+      return d.keys().hasAll(['authorName', 'quote', 'approved', 'createdAt']) &&
+        d.keys().hasOnly(['authorName', 'role', 'organization', 'quote', 'approved', 'submittedByUid', 'createdAt']) &&
+        isStr(d.authorName, 2, 100) &&
+        isOptStr(d, 'role', 80) &&
+        isOptStr(d, 'organization', 120) &&
+        isStr(d.quote, 10, 600) &&
+        d.approved is bool &&
+        isOptStr(d, 'submittedByUid', 128) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidWebsiteSettings(d) {
+      return d.keys().hasAll(['companyName', 'contactEmail', 'updatedAt']) &&
+        d.keys().hasOnly(['companyName', 'tagline', 'heroHeadline', 'heroSubtext', 'logoUrl', 'heroBannerUrl', 'galleryUrls', 'contactEmail', 'contactPhone', 'headquartersAddress', 'termsText', 'privacyText', 'shippingPolicyText', 'updatedAt']) &&
+        isStr(d.companyName, 2, 120) &&
+        isOptStr(d, 'tagline', 240) &&
+        isOptStr(d, 'heroHeadline', 180) &&
+        isOptStr(d, 'heroSubtext', 400) &&
+        isOptStr(d, 'logoUrl', 600) &&
+        isOptStr(d, 'heroBannerUrl', 600) &&
+        (!('galleryUrls' in d) || (d.galleryUrls is list && d.galleryUrls.size() <= 24)) &&
+        isStr(d.contactEmail, 3, 160) &&
+        isOptStr(d, 'contactPhone', 60) &&
+        isOptStr(d, 'headquartersAddress', 240) &&
+        isOptStr(d, 'termsText', 4000) &&
+        isOptStr(d, 'privacyText', 4000) &&
+        isOptStr(d, 'shippingPolicyText', 4000) &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidFileRecord(d) {
+      return d.keys().hasAll(['fileName', 'fileUrl', 'blobUrl', 'blobPathname', 'fileType', 'fileSize', 'uploadedByUid', 'category', 'access', 'createdAt']) &&
+        d.keys().hasOnly(['fileName', 'fileUrl', 'blobUrl', 'blobPathname', 'fileType', 'fileSize', 'uploadedByUid', 'uploadedByEmail', 'category', 'access', 'bookingId', 'shipmentId', 'entityType', 'entityId', 'createdAt']) &&
+        isStr(d.fileName, 1, 180) &&
+        isStr(d.fileUrl, 1, 600) &&
+        isStr(d.blobUrl, 1, 600) &&
+        isStr(d.blobPathname, 1, 300) &&
+        isStr(d.fileType, 3, 100) &&
+        d.fileSize is number && d.fileSize > 0 && d.fileSize <= 12582912 &&
+        isValidId(d.uploadedByUid) &&
+        isOptStr(d, 'uploadedByEmail', 160) &&
+        d.category in ['branding_logo', 'branding_banner', 'profile_photo', 'booking_doc', 'shipment_photo', 'invoice_receipt', 'driver_doc', 'vehicle_media', 'pod', 'support_attachment'] &&
+        d.access in ['public', 'private'] &&
+        isOptStr(d, 'bookingId', 128) &&
+        isOptStr(d, 'shipmentId', 128) &&
+        isOptStr(d, 'entityType', 40) &&
+        isOptStr(d, 'entityId', 128) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidIntegrationSettings(d) {
+      return d.keys().hasAll(['mpesaEnabled', 'mpesaEnvironment', 'whatsappEnabled', 'updatedAt']) &&
+        d.keys().hasOnly(['mpesaEnabled', 'mpesaEnvironment', 'mpesaShortcode', 'emailProviderName', 'emailFromAddress', 'whatsappEnabled', 'whatsappPhoneId', 'gpsFeedProvider', 'gpsFeedEndpoint', 'updatedAt']) &&
+        d.mpesaEnabled is bool &&
+        d.mpesaEnvironment in ['sandbox', 'production'] &&
+        isOptStr(d, 'mpesaShortcode', 40) &&
+        isOptStr(d, 'emailProviderName', 80) &&
+        isOptStr(d, 'emailFromAddress', 160) &&
+        d.whatsappEnabled is bool &&
+        isOptStr(d, 'whatsappPhoneId', 80) &&
+        isOptStr(d, 'gpsFeedProvider', 80) &&
+        isOptStr(d, 'gpsFeedEndpoint', 240) &&
+        d.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId}
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || isDept('management'));
+      allow list: if isAdmin() || isDept('management');
+
+      allow create: if isValidId(userId) &&
+        isSignedIn() &&
+        isValidUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().email == request.auth.token.email &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (isBootstrappedSuperAdmin() && incoming().role == 'super_admin' && incoming().status == 'active') ||
+          (isVerified() && isOwner(userId) && incoming().role == 'customer' && incoming().department == 'none' && incoming().status == 'active') ||
+          (isVerified() && isOwner(userId) && incoming().status == 'active' && hasValidInviteForRole(incoming())) ||
+          (isOwner(userId) && hasValidStaffInvitation(incoming())) ||
+          isAdmin()
+        );
+
+      allow update: if isValidId(userId) &&
+        isSignedIn() &&
+        isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'companyName', 'photoUrl', 'lastLoginAt', 'updatedAt'])) ||
+          (isAdmin() &&
+            (isSuperAdmin() || (incoming().role != 'super_admin' && existing().role != 'super_admin')))
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // /user_invites/{inviteId}
+    // -------------------------------------------------------------------------
+    match /user_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isVerified() && resource.data.email == request.auth.token.email));
+      allow list: if isAdmin() || (isVerified() && resource.data.email == request.auth.token.email);
+
+      allow create: if isValidId(inviteId) &&
+        isAdmin() &&
+        isValidUserInvite(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(inviteId) &&
+        isVerified() &&
+        isValidUserInvite(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (existing().email == request.auth.token.email &&
+            existing().status == 'pending' &&
+            incoming().status == 'accepted' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+        );
+
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /customers/{customerId}
+    // -------------------------------------------------------------------------
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isStaffOrAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isStaffOrAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(customerId) &&
+        isVerified() &&
+        isValidCustomer(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (isStaffOrAdmin() || incoming().ownerUid == request.auth.uid);
+
+      allow update: if isValidId(customerId) &&
+        isVerified() &&
+        isValidCustomer(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() || isSupportOrAdmin() ||
+          (existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'companyName', 'phone', 'country', 'city', 'address', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /staff/{staffId}
+    // -------------------------------------------------------------------------
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && (isAdmin() || isDept('management') || (isStaff() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || isDept('management') || isStaff();
+
+      allow create: if isValidId(staffId) &&
+        isSignedIn() &&
+        isValidStaff(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() ||
+          (incoming().uid == request.auth.uid && incoming().email == request.auth.token.email)
+        );
+
+      allow update: if isValidId(staffId) &&
+        isSignedIn() &&
+        isValidStaff(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() ||
+          (existing().uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'photoUrl', 'residentialAddress', 'emergencyContactName', 'emergencyContactPhone', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(staffId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /bookings/{bookingId}
+    // -------------------------------------------------------------------------
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && (
+        isStaffOrAdmin() ||
+        (isSignedIn() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isStaffOrAdmin() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().status == 'Booking Received' &&
+        !('shipmentId' in incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          !('customerUid' in incoming()) ||
+          (isSignedIn() && incoming().customerUid == request.auth.uid) ||
+          isStaffOrAdmin()
+        );
+
+      allow update: if isValidId(bookingId) &&
+        isVerified() &&
+        isValidBooking(incoming()) &&
+        incoming().bookingRef == existing().bookingRef &&
+        incoming().trackingNumber == existing().trackingNumber &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isOpsOrDispatchOrAdmin() ||
+          isSupportOrAdmin() ||
+          (existing().customerUid == request.auth.uid &&
+            existing().status == 'Booking Received' &&
+            incoming().status == 'Cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(bookingId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /shipments/{shipmentId}
+    // -------------------------------------------------------------------------
+    match /shipments/{shipmentId} {
+      allow get: if isValidId(shipmentId) && (
+        isStaffOrAdmin() ||
+        (isSignedIn() && (existing().customerUid == request.auth.uid || existing().assignedDriverUid == request.auth.uid))
+      );
+      allow list: if isStaffOrAdmin() ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid) ||
+        (isSignedIn() && resource.data.assignedDriverUid == request.auth.uid);
+
+      allow create: if isValidId(shipmentId) &&
+        isOpsOrDispatchOrAdmin() &&
+        isValidShipment(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(shipmentId) &&
+        isVerified() &&
+        isValidShipment(incoming()) &&
+        incoming().trackingNumber == existing().trackingNumber &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() ||
+          isOpsOrDispatchOrAdmin() ||
+          (isFinanceOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'shippingChargeKes', 'updatedAt'])) ||
+          (hasDriverRole() &&
+            existing().assignedDriverUid == request.auth.uid &&
+            existing().status != 'Cancelled' &&
+            existing().status != 'Delivery Confirmed' &&
+            incoming().status in ['Cargo Collected', 'In Transit', 'At Destination Facility', 'Out for Delivery', 'Delivered', 'On Hold'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastLocation', 'deliveryNote', 'proofOfDeliveryUrl', 'photoUrls', 'actualDeliveryDate', 'updatedAt'])) ||
+          (isSignedIn() &&
+            existing().customerUid == request.auth.uid &&
+            existing().status == 'Delivered' &&
+            incoming().status == 'Delivery Confirmed' &&
+            incoming().deliveryConfirmedByCustomer == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryConfirmedByCustomer', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(shipmentId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /tracking_events/{eventId} (Immutable operational & GPS log)
+    // -------------------------------------------------------------------------
+    match /tracking_events/{eventId} {
+      allow get: if isValidId(eventId) && isStaffOrAdmin();
+      allow list: if isStaffOrAdmin();
+
+      allow create: if isValidId(eventId) &&
+        isVerified() &&
+        isStaffOrAdmin() &&
+        isValidTrackingEvent(incoming()) &&
+        incoming().recordedByUid == request.auth.uid &&
+        isValidTimestamp(incoming().recordedAt);
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /public_tracking/{trackingNumber} (Zero-PII public lookup by exact ID)
+    // -------------------------------------------------------------------------
+    match /public_tracking/{trackingNumber} {
+      allow get: if isValidId(trackingNumber);
+      allow list: if isStaffOrAdmin();
+
+      allow create: if isValidId(trackingNumber) &&
+        isValidPublicTracking(incoming()) &&
+        incoming().trackingNumber == trackingNumber &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (incoming().status == 'Booking Received' &&
+            incoming().trackingSource == 'operational_update' &&
+            !('hasProofOfDelivery' in incoming() && incoming().hasProofOfDelivery == true)) ||
+          isStaffOrAdmin()
+        );
+
+      allow update: if isValidId(trackingNumber) &&
+        isVerified() &&
+        isValidPublicTracking(incoming()) &&
+        incoming().trackingNumber == existing().trackingNumber &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isStaffOrAdmin() ||
+          ('shipmentId' in existing() &&
+            isValidId(existing().shipmentId) &&
+            exists(/databases/$(database)/documents/shipments/$(existing().shipmentId)) &&
+            get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.customerUid == request.auth.uid &&
+            existing().status == 'Delivered' &&
+            incoming().status == 'Delivery Confirmed' &&
+            incoming().deliveryConfirmed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryConfirmed', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(trackingNumber) && isSuperAdmin();
+
+      match /events/{eventId} {
+        allow get, list: if isValidId(trackingNumber);
+        allow create: if isValidId(trackingNumber) &&
+          isValidId(eventId) &&
+          isValidPublicTrackingEvent(incoming()) &&
+          isValidTimestamp(incoming().recordedAt) &&
+          (
+            (incoming().status == 'Booking Received' && incoming().source == 'operational_update') ||
+            isStaffOrAdmin()
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // /vehicles/{vehicleId} & /drivers/{driverId}
+    // -------------------------------------------------------------------------
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId);
+      allow list: if true;
+
+      allow create: if isValidId(vehicleId) &&
+        isOpsOrDispatchOrAdmin() &&
+        isValidVehicle(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(vehicleId) &&
+        isOpsOrDispatchOrAdmin() &&
+        isValidVehicle(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(vehicleId) && isAdmin();
+    }
+
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId) && isStaffOrAdmin();
+      allow list: if isStaffOrAdmin();
+
+      allow create: if isValidId(driverId) &&
+        isOpsOrDispatchOrAdmin() &&
+        isValidDriver(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(driverId) &&
+        isOpsOrDispatchOrAdmin() &&
+        isValidDriver(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(driverId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /routes/{routeId} & /offices/{officeId}
+    // -------------------------------------------------------------------------
+    match /routes/{routeId} {
+      allow get: if isValidId(routeId);
+      allow list: if true;
+
+      allow create: if isValidId(routeId) &&
+        isAdmin() &&
+        isValidRoute(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(routeId) &&
+        isAdmin() &&
+        isValidRoute(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(routeId) && isAdmin();
+    }
+
+    match /offices/{officeId} {
+      allow get: if isValidId(officeId);
+      allow list: if true;
+
+      allow create: if isValidId(officeId) &&
+        isAdmin() &&
+        isValidOffice(incoming()) &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(officeId) &&
+        isAdmin() &&
+        isValidOffice(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(officeId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /invoices/{invoiceId}, /payments/{paymentId}, /expenses/{expenseId}
+    // -------------------------------------------------------------------------
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (
+        isFinanceOrAdmin() ||
+        isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isFinanceOrAdmin() ||
+        isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(invoiceId) &&
+        isFinanceOrAdmin() &&
+        isValidInvoice(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(invoiceId) &&
+        isFinanceOrAdmin() &&
+        isValidInvoice(incoming()) &&
+        incoming().invoiceNumber == existing().invoiceNumber &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(invoiceId) && isSuperAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isFinanceOrAdmin() ||
+        (isSignedIn() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isFinanceOrAdmin() ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(paymentId) &&
+        isVerified() &&
+        isValidPayment(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (isSignedIn() && incoming().customerUid == request.auth.uid && incoming().status == 'pending_verification') ||
+          isFinanceOrAdmin()
+        );
+
+      allow update: if isValidId(paymentId) &&
+        isFinanceOrAdmin() &&
+        isValidPayment(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(paymentId) && isSuperAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isFinanceOrAdmin();
+      allow list: if isFinanceOrAdmin();
+
+      allow create: if isValidId(expenseId) &&
+        isFinanceOrAdmin() &&
+        isValidExpense(incoming()) &&
+        incoming().recordedByUid == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(expenseId) &&
+        isFinanceOrAdmin() &&
+        isValidExpense(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(expenseId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /support_tickets/{ticketId}
+    // -------------------------------------------------------------------------
+    match /support_tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isSupportOrAdmin() ||
+        (isSignedIn() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isSupportOrAdmin() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().status == 'Open' &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (!('customerUid' in incoming()) || (isSignedIn() && incoming().customerUid == request.auth.uid) || isSupportOrAdmin());
+
+      allow update: if isValidId(ticketId) &&
+        isSupportOrAdmin() &&
+        isValidTicket(incoming()) &&
+        incoming().ticketNumber == existing().ticketNumber &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /notifications/{notificationId}
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.recipientUid == request.auth.uid);
+
+      allow create: if isValidId(notificationId) &&
+        isVerified() &&
+        isValidNotification(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        (isStaffOrAdmin() || (incoming().channel == 'in_app' && incoming().recipientUid == request.auth.uid));
+
+      allow update: if isValidId(notificationId) &&
+        isVerified() &&
+        isValidNotification(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (existing().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        );
+
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /audit_logs/{logId} (Immutable append-only)
+    // -------------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(logId) &&
+        isVerified() &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /settings/{settingId}
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'website' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(settingId) &&
+        isAdmin() &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (settingId == 'website' && isValidWebsiteSettings(incoming())) ||
+          (settingId == 'integrations' && isValidIntegrationSettings(incoming()))
+        );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /testimonials/{testimonialId}
+    // -------------------------------------------------------------------------
+    match /testimonials/{testimonialId} {
+      allow get: if isValidId(testimonialId) && (existing().approved == true || isAdmin());
+      allow list: if resource.data.approved == true || isAdmin();
+
+      allow create: if isValidId(testimonialId) &&
+        isVerified() &&
+        isValidTestimonial(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        (isAdmin() || (incoming().approved == false && incoming().submittedByUid == request.auth.uid));
+
+      allow update: if isValidId(testimonialId) &&
+        isAdmin() &&
+        isValidTestimonial(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(testimonialId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /files/{fileId} (Vercel Blob upload metadata registry)
+    // -------------------------------------------------------------------------
+    match /files/{fileId} {
+      allow get: if isValidId(fileId) && (
+        existing().access == 'public' ||
+        isAdmin() ||
+        (isSignedIn() && existing().uploadedByUid == request.auth.uid) ||
+        isStaff()
+      );
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.uploadedByUid == request.auth.uid);
+
+      allow create: if isValidId(fileId) &&
+        isSignedIn() &&
+        isValidFileRecord(incoming()) &&
+        incoming().uploadedByUid == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt) &&
+        (
+          !(incoming().category in ['branding_logo', 'branding_banner']) ||
+          isAdmin()
+        );
+
+      allow update: if false;
+
+      allow delete: if isValidId(fileId) &&
+        isSignedIn() &&
+        (
+          isAdmin() ||
+          (existing().uploadedByUid == request.auth.uid && !(existing().category in ['branding_logo', 'branding_banner'])) ||
+          (isOpsOrDispatchOrAdmin() && existing().category in ['vehicle_media', 'driver_doc', 'shipment_photo']) ||
+          (isFinanceOrAdmin() && existing().category == 'invoice_receipt')
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // /customer_reviews/{reviewId} (Public live reviews; strictly moderated)
+    // -------------------------------------------------------------------------
+    function isValidReview(d) {
+      return d.keys().hasAll(['reviewerName', 'rating', 'reviewText', 'status', 'createdAt']) &&
+        d.keys().hasOnly(['reviewerName', 'rating', 'reviewText', 'status', 'submittedByUid', 'moderatedByUid', 'createdAt', 'updatedAt']) &&
+        isStr(d.reviewerName, 2, 80) &&
+        d.rating is number && d.rating >= 1 && d.rating <= 5 &&
+        isStr(d.reviewText, 10, 800) &&
+        d.status in ['pending', 'approved', 'rejected', 'hidden'] &&
+        isOptStr(d, 'submittedByUid', 128) &&
+        isOptStr(d, 'moderatedByUid', 128) &&
+        d.createdAt is timestamp &&
+        (!('updatedAt' in d) || d.updatedAt is timestamp);
+    }
+
+    match /customer_reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (existing().status == 'approved' || isAdmin());
+      allow list: if resource.data.status == 'approved' || isAdmin();
+
+      allow create: if isValidId(reviewId) &&
+        isValidReview(incoming()) &&
+        incoming().status == 'pending' &&
+        !('moderatedByUid' in incoming()) &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(reviewId) &&
+        isAdmin() &&
+        isValidReview(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /newsletter_subscribers/{subId} (Explicit consent + duplicate protection)
+    // -------------------------------------------------------------------------
+    function isValidSubscriber(d) {
+      return d.keys().hasAll(['email', 'status', 'subscribedAt', 'consentAt']) &&
+        d.keys().hasOnly(['email', 'status', 'subscribedAt', 'consentAt', 'unsubscribedAt', 'source', 'updatedAt']) &&
+        isStr(d.email, 5, 160) &&
+        d.status in ['active', 'unsubscribed'] &&
+        d.subscribedAt is timestamp &&
+        d.consentAt is timestamp &&
+        (!('unsubscribedAt' in d) || d.unsubscribedAt is timestamp) &&
+        isOptStr(d, 'source', 60) &&
+        (!('updatedAt' in d) || d.updatedAt is timestamp);
+    }
+
+    match /newsletter_subscribers/{subId} {
+      allow get: if isValidId(subId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(subId) &&
+        isValidSubscriber(incoming()) &&
+        incoming().status == 'active' &&
+        isValidTimestamp(incoming().subscribedAt) &&
+        isValidTimestamp(incoming().consentAt);
+
+      allow update: if isValidId(subId) &&
+        isValidSubscriber(incoming()) &&
+        incoming().email == existing().email &&
+        (
+          isAdmin() ||
+          (incoming().status == 'unsubscribed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'unsubscribedAt', 'updatedAt']) &&
+            isValidTimestamp(incoming().unsubscribedAt))
+        );
+
+      allow delete: if isValidId(subId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /newsletter_campaigns/{campaignId} & /newsletter_delivery_logs/{logId}
+    // -------------------------------------------------------------------------
+    match /newsletter_campaigns/{campaignId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(campaignId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['subject', 'bodyText', 'recipientCount', 'sentCount', 'failedCount', 'provider', 'sentByUid', 'sentByEmail', 'createdAt']) &&
+        isStr(incoming().subject, 2, 180) &&
+        isStr(incoming().bodyText, 5, 8000) &&
+        incoming().recipientCount is number &&
+        incoming().sentCount is number &&
+        incoming().failedCount is number &&
+        incoming().sentByUid == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    match /newsletter_delivery_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['campaignId', 'subscriberEmail', 'status', 'sentAt']) &&
+        isValidId(incoming().campaignId) &&
+        isStr(incoming().subscriberEmail, 5, 160) &&
+        incoming().status in ['sent', 'failed'] &&
+        isValidTimestamp(incoming().sentAt);
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /staff_invitations/{invId} (Token hash ID: inv_<sha256[:40]>)
+    // -------------------------------------------------------------------------
+    match /staff_invitations/{invId} {
+      // Exact unguessable hash get allowed for validating invitation links; listing strictly Admin only!
+      allow get: if isValidId(invId) && (isAdmin() || invId.matches('^inv_[a-f0-9]{40}$'));
+      allow list: if isAdmin();
+
+      allow create: if isValidId(invId) &&
+        isAdmin() &&
+        invId.matches('^inv_[a-f0-9]{40}$') &&
+        incoming().role in ['admin', 'staff'] &&
+        incoming().employmentCategory in ['staff_only', 'driver_only', 'staff_and_driver'] &&
+        incoming().status in ['draft', 'pending', 'sent', 'failed'] &&
+        isStr(incoming().email, 5, 160) &&
+        isStr(incoming().tokenHash, 32, 128) &&
+        incoming().invitedByUid == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(invId) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() ||
+          (isSignedIn() &&
+            existing().email == request.auth.token.email &&
+            existing().status in ['pending', 'sent', 'delivered', 'opened'] &&
+            incoming().status == 'accepted' &&
+            incoming().acceptedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedByUid', 'acceptedEmployeeId', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(invId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /driver_profiles/{driverId} (Linked 1:1 with employeeId & uid)
+    // -------------------------------------------------------------------------
+    match /driver_profiles/{driverId} {
+      allow get: if isValidId(driverId) && (
+        isComplianceOrAdmin() ||
+        isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && existing().uid == request.auth.uid)
+      );
+      allow list: if isComplianceOrAdmin() || isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(driverId) &&
+        isSignedIn() &&
+        isStr(incoming().licenceNumber, 3, 60) &&
+        isStr(incoming().licenceClass, 1, 60) &&
+        isStr(incoming().licenceExpiry, 4, 30) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isAdmin() ||
+          (incoming().uid == request.auth.uid &&
+            incoming().verificationStatus == 'Pending Verification' &&
+            incoming().availability == 'Off Duty')
+        );
+
+      allow update: if isValidId(driverId) &&
+        isSignedIn() &&
+        incoming().uid == existing().uid &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          isComplianceOrAdmin() ||
+          (isOpsOrDispatchOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['assignedVehicleId', 'assignedVehiclePlate', 'availability', 'updatedAt'])) ||
+          (existing().uid == request.auth.uid &&
+            incoming().verificationStatus == 'Pending Verification' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'licenceNumber', 'licenceClass', 'licenceExpiry', 'yearsExperience', 'approvedVehicleCategories', 'emergencyContactName', 'emergencyContactPhone', 'documents', 'verificationStatus', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(driverId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /departments/{departmentId}
+    // -------------------------------------------------------------------------
+    match /departments/{departmentId} {
+      allow get, list: if isStaffOrAdmin();
+      allow create, update: if isValidId(departmentId) && isSuperAdmin();
+      allow delete: if isValidId(departmentId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /driver_assignments/{assignmentId}
+    // -------------------------------------------------------------------------
+    match /driver_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && existing().driverUid == request.auth.uid)
+      );
+      allow list: if isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && resource.data.driverUid == request.auth.uid);
+      allow create, update: if isValidId(assignmentId) && isOpsOrDispatchOrAdmin();
+      allow delete: if isValidId(assignmentId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /incident_reports/{reportId} (Driver delays, breakdowns & incidents)
+    // -------------------------------------------------------------------------
+    match /incident_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && existing().reporterUid == request.auth.uid)
+      );
+      allow list: if isOpsOrDispatchOrAdmin() ||
+        (isSignedIn() && resource.data.reporterUid == request.auth.uid);
+      allow create: if isValidId(reportId) &&
+        isSignedIn() &&
+        incoming().reporterUid == request.auth.uid &&
+        isStr(incoming().trackingNumber, 3, 40) &&
+        isStr(incoming().location, 2, 140) &&
+        isStr(incoming().description, 5, 1000) &&
+        incoming().status == 'Open' &&
+        isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(reportId) && isOpsOrDispatchOrAdmin();
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+  }
+}

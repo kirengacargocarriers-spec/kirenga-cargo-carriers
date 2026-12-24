@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, "Times New Roman", serif;
+  --font-sans: "Montserrat", system-ui, -apple-system, sans-serif;
+  --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-kirenga-black: #080808;
+  --color-kirenga-maroon: #380808;
+  --color-kirenga-burgundy: #650f12;
+  --color-kirenga-gold: #d4af37;
+  --color-kirenga-champagne: #f4d58a;
+  --color-kirenga-navy: #0b1424;
+  --color-kirenga-muted: #a5a5a5;
+
+  --color-navy-950: #050a14;
+  --color-navy-900: #0b1424;
+  --color-navy-800: #112038;
+  --color-navy-700: #1a2f52;
+  --color-cargo-blue: #0369a1;
+  --color-cargo-gold: #d4af37;
+  --color-cargo-gold-dark: #9a7b16;
+
+  /* Global Rounded Premium Interface Scale (no sharp corners anywhere) */
+  --radius-xs: 0.625rem;   /* 10px */
+  --radius-sm: 0.875rem;   /* 14px */
+  --radius-md: 1rem;       /* 16px - buttons, inputs, dropdowns, nav items */
+  --radius-lg: 1.375rem;   /* 22px - cards, dashboard panels, tables, map panels */
+  --radius-xl: 1.5rem;     /* 24px - feature cards, image containers */
+  --radius-2xl: 1.5rem;    /* 24px */
+  --radius-3xl: 1.625rem;  /* 26px - modals, hero panels */
+
+  --shadow-kirenga-soft: 0 12px 32px -14px rgba(8, 8, 8, 0.12), 0 4px 12px -6px rgba(8, 8, 8, 0.06);
+  --shadow-kirenga-dark: 0 18px 42px -18px rgba(8, 8, 8, 0.45);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-sans);
+  }
+
+  button, a, input, select, textarea {
+    transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  }
+
+  input, select, textarea {
+    border-radius: 0.9375rem;
+  }
+
+  .font-brand {
+    font-family: var(--font-display);
+  }
+}
+
+.kirenga-card {
+  border-radius: 1.375rem;
+  box-shadow: var(--shadow-kirenga-soft);
+}
+
+.kirenga-panel {
+  border-radius: 1.25rem;
+  box-shadow: 0 10px 26px -14px rgba(8, 8, 8, 0.1);
+}
+
+.kirenga-modal {
+  border-radius: 1.625rem;
+  box-shadow: 0 28px 64px -20px rgba(8, 8, 8, 0.42);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
