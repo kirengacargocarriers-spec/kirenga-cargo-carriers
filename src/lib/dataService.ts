@@ -18,7 +18,6 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   DEFAULT_DEPARTMENT_PERMISSIONS,
-  DEFAULT_OFFICES,
   DEFAULT_WEBSITE_SETTINGS,
   DEPARTMENTS,
   generateReference,
@@ -33,6 +32,7 @@ import type {
   CustomerProfile,
   CustomerReview,
   DepartmentRecord,
+  DestinationPoint,
   Driver,
   DriverAssignment,
   DriverDocumentRef,
@@ -389,6 +389,15 @@ export async function fetchOffices(): Promise<Office[]> {
   try {
     const snap = await getDocs(query(collection(db, 'offices'), limit(100)));
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Office) }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchDestinations(): Promise<DestinationPoint[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'destinations'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as DestinationPoint) }));
   } catch {
     return [];
   }
@@ -1075,28 +1084,44 @@ export async function saveDriver(actor: UserAccount, input: Partial<Driver>, exi
 export async function saveRoute(actor: UserAccount, input: Partial<CargoRoute>, existingId?: string): Promise<void> {
   const path = existingId ? `routes/${existingId}` : 'routes';
   try {
+    const cleanOptCoord = (val: unknown, min: number, max: number): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+    };
     const data = omitEmpty<CargoRoute>({
       code: cleanStr(input.code, 30).toUpperCase(),
+      routeName: input.routeName ? cleanStr(input.routeName, 140) : undefined,
       originCountry: cleanStr(input.originCountry, 60),
       originCity: cleanStr(input.originCity, 80),
+      originLat: cleanOptCoord(input.originLat, -90, 90),
+      originLng: cleanOptCoord(input.originLng, -180, 180),
       destinationCountry: cleanStr(input.destinationCountry, 60),
       destinationCity: cleanStr(input.destinationCity, 80),
-      borderPost: input.borderPost ? cleanStr(input.borderPost, 80) : undefined,
+      destinationLat: cleanOptCoord(input.destinationLat, -90, 90),
+      destinationLng: cleanOptCoord(input.destinationLng, -180, 180),
+      countriesCrossed: Array.isArray(input.countriesCrossed) && input.countriesCrossed.length > 0
+        ? input.countriesCrossed.slice(0, 10).map((c) => cleanStr(c, 60))
+        : undefined,
+      borderPost: input.borderPost ? cleanStr(input.borderPost, 100) : undefined,
       distanceKm: input.distanceKm !== undefined ? Math.max(0, cleanNum(input.distanceKm, 0)) : undefined,
       estTransitHours: input.estTransitHours !== undefined ? Math.max(0, cleanNum(input.estTransitHours, 0)) : undefined,
+      estimatedDuration: input.estimatedDuration ? cleanStr(input.estimatedDuration, 80) : undefined,
+      availabilityStatus: input.availabilityStatus || (input.active ? 'Available' : 'Proposed'),
       baseRateKes: Math.max(0, cleanNum(input.baseRateKes, 0)),
       ratePerKgKes: Math.max(0, cleanNum(input.ratePerKgKes, 0)),
       currency: cleanStr(input.currency || 'KES', 10),
-      active: input.active ?? true,
+      adminNotes: input.adminNotes ? cleanStr(input.adminNotes, 600) : undefined,
+      active: input.active ?? false,
       updatedAt: serverTimestamp(),
     } as CargoRoute);
     if (existingId) {
       await updateDoc(doc(db, 'routes', existingId), data);
-      await logAudit(actor, 'update_route', 'route', `Updated corridor ${data.code}.`, existingId);
+      await logAudit(actor, 'update_route', 'route', `Updated corridor ${data.code} (${data.originCity} → ${data.destinationCity}).`, existingId);
     } else {
       const refDoc = doc(collection(db, 'routes'));
       await setDoc(refDoc, { ...data, createdAt: serverTimestamp() });
-      await logAudit(actor, 'create_route', 'route', `Created corridor ${data.code}.`, refDoc.id);
+      await logAudit(actor, 'create_route', 'route', `Created corridor ${data.code} (${data.originCity} → ${data.destinationCity}, active=${String(data.active)}).`, refDoc.id);
     }
   } catch (err) {
     handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -1112,6 +1137,11 @@ export async function toggleRouteActive(
   try {
     await updateDoc(doc(db, 'routes', route.id), {
       active,
+      availabilityStatus: active
+        ? route.availabilityStatus === 'Proposed' || route.availabilityStatus === 'Suspended'
+          ? 'Available'
+          : route.availabilityStatus || 'Available'
+        : 'Suspended',
       updatedAt: serverTimestamp(),
     });
     await logAudit(
@@ -1123,6 +1153,22 @@ export async function toggleRouteActive(
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `routes/${route.id}`);
+  }
+}
+
+export async function deleteRoute(actor: UserAccount, route: CargoRoute): Promise<void> {
+  if (!route.id) return;
+  try {
+    await deleteDoc(doc(db, 'routes', route.id));
+    await logAudit(
+      actor,
+      'delete_route',
+      'route',
+      `Deleted corridor ${route.code} (${route.originCity} → ${route.destinationCity}).`,
+      route.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `routes/${route.id}`);
   }
 }
 
@@ -1166,24 +1212,36 @@ export async function rejectBooking(
 
 export async function saveOffice(
   actor: UserAccount,
-  input: Omit<Office, 'id' | 'createdAt'>,
+  input: Omit<Office, 'id' | 'createdAt' | 'updatedAt'>,
   existingId?: string
 ): Promise<void> {
   const path = existingId ? `offices/${existingId}` : 'offices';
   try {
+    const cleanOptCoord = (val: unknown, min: number, max: number): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+    };
     const data = omitEmpty<Office>({
       name: cleanStr(input.name, 140),
       country: cleanStr(input.country, 60),
       city: cleanStr(input.city, 80),
       officeType: input.officeType,
       address: input.address ? cleanStr(input.address, 240) : undefined,
+      lat: cleanOptCoord(input.lat, -90, 90),
+      lng: cleanOptCoord(input.lng, -180, 180),
       phone: input.phone ? cleanStr(input.phone, 40) : undefined,
       email: input.email ? cleanStr(input.email, 160) : undefined,
+      contactPerson: input.contactPerson ? cleanStr(input.contactPerson, 120) : undefined,
+      operatingHours: input.operatingHours ? cleanStr(input.operatingHours, 120) : undefined,
+      showContactPublicly: Boolean(input.showContactPublicly ?? true),
+      notes: input.notes ? cleanStr(input.notes, 500) : undefined,
       active: input.active ?? true,
+      updatedAt: serverTimestamp(),
     } as Office);
     if (existingId) {
       await updateDoc(doc(db, 'offices', existingId), data);
-      await logAudit(actor, 'update_office', 'office', `Updated facility ${data.name}.`, existingId);
+      await logAudit(actor, 'update_office', 'office', `Updated facility ${data.name} (${data.city}, ${data.country}).`, existingId);
     } else {
       const refDoc = doc(collection(db, 'offices'));
       await setDoc(refDoc, { ...data, createdAt: serverTimestamp() });
@@ -1194,26 +1252,166 @@ export async function saveOffice(
   }
 }
 
+export async function toggleOfficeActive(
+  actor: UserAccount,
+  office: Office,
+  active: boolean
+): Promise<void> {
+  if (!office.id) return;
+  try {
+    await updateDoc(doc(db, 'offices', office.id), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      active ? 'activate_office' : 'deactivate_office',
+      'office',
+      `${active ? 'Activated' : 'Deactivated'} facility ${office.name} (${office.city}, ${office.country}).`,
+      office.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `offices/${office.id}`);
+  }
+}
+
+export async function deleteOffice(actor: UserAccount, office: Office): Promise<void> {
+  if (!office.id) return;
+  try {
+    await deleteDoc(doc(db, 'offices', office.id));
+    await logAudit(
+      actor,
+      'delete_office',
+      'office',
+      `Deleted facility ${office.name} (${office.city}, ${office.country}).`,
+      office.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `offices/${office.id}`);
+  }
+}
+
+export async function saveDestination(
+  actor: UserAccount,
+  input: Omit<DestinationPoint, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<void> {
+  const path = existingId ? `destinations/${existingId}` : 'destinations';
+  try {
+    const cleanOptCoord = (val: unknown, min: number, max: number): number | undefined => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+    };
+    const data = omitEmpty<DestinationPoint>({
+      name: cleanStr(input.name, 140),
+      country: cleanStr(input.country, 60),
+      city: cleanStr(input.city, 80),
+      category: input.category,
+      lat: cleanOptCoord(input.lat, -90, 90),
+      lng: cleanOptCoord(input.lng, -180, 180),
+      notes: input.notes ? cleanStr(input.notes, 500) : undefined,
+      active: input.active ?? true,
+      updatedAt: serverTimestamp(),
+    } as DestinationPoint);
+    if (existingId) {
+      await updateDoc(doc(db, 'destinations', existingId), data);
+      await logAudit(actor, 'update_destination', 'destination', `Updated destination ${data.name}.`, existingId);
+    } else {
+      const refDoc = doc(collection(db, 'destinations'));
+      await setDoc(refDoc, { ...data, createdAt: serverTimestamp() });
+      await logAudit(actor, 'create_destination', 'destination', `Added destination ${data.name} (${data.city}, ${data.country}).`, refDoc.id);
+    }
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function toggleDestinationActive(
+  actor: UserAccount,
+  destination: DestinationPoint,
+  active: boolean
+): Promise<void> {
+  if (!destination.id) return;
+  try {
+    await updateDoc(doc(db, 'destinations', destination.id), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      active ? 'activate_destination' : 'deactivate_destination',
+      'destination',
+      `${active ? 'Activated' : 'Deactivated'} destination ${destination.name}.`,
+      destination.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `destinations/${destination.id}`);
+  }
+}
+
+export async function deleteDestination(actor: UserAccount, destination: DestinationPoint): Promise<void> {
+  if (!destination.id) return;
+  try {
+    await deleteDoc(doc(db, 'destinations', destination.id));
+    await logAudit(
+      actor,
+      'delete_destination',
+      'destination',
+      `Deleted destination ${destination.name}.`,
+      destination.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `destinations/${destination.id}`);
+  }
+}
+
+export async function geocodeAddressViaServer(address: string): Promise<{
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Administrator sign-in required for address lookup.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/maps/geocode', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ address }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Unable to geocode address (${res.status}).`);
+  }
+  return data as { lat: number; lng: number; formattedAddress: string };
+}
+
 export async function initializeRegionalNetwork(actor: UserAccount): Promise<void> {
+  // Never auto-create fictional operational offices; only seed proposed route templates (inactive)
   try {
     const batch = writeBatch(db);
     for (const r of REGIONAL_CORRIDOR_TEMPLATES) {
       const id = r.code.replace(/[^a-zA-Z0-9_-]/g, '_');
       batch.set(doc(db, 'routes', id), {
         ...r,
+        active: false,
+        availabilityStatus: 'Proposed',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
-    for (const o of DEFAULT_OFFICES) {
-      const id = `office_${o.city.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
-      batch.set(doc(db, 'offices', id), {
-        ...o,
-        createdAt: serverTimestamp(),
-      });
-    }
     await batch.commit();
-    await logAudit(actor, 'initialize_network', 'routes', 'Initialized 5 East & Central Africa corridor templates and regional offices.');
+    await logAudit(
+      actor,
+      'seed_proposed_corridors',
+      'routes',
+      'Loaded proposed Eastern Africa corridor templates as inactive drafts awaiting admin activation.'
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'routes');
   }

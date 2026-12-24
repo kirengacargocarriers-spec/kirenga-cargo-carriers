@@ -451,19 +451,40 @@ export interface Driver {
   updatedAt: any;
 }
 
+export type RouteAvailability = 'Proposed' | 'Available' | 'Limited' | 'Suspended' | 'Seasonal';
+
+export type FacilityCategory =
+  | 'Headquarters'
+  | 'Branch Office'
+  | 'Regional Depot'
+  | 'Warehouse'
+  | 'Bonded Warehouse'
+  | 'Cargo Collection Point'
+  | 'Distribution Centre'
+  | 'Border Office';
+
 export interface CargoRoute {
   id?: string;
   code: string;
+  routeName?: string;
   originCountry: string;
   originCity: string;
+  originLat?: number;
+  originLng?: number;
   destinationCountry: string;
   destinationCity: string;
+  destinationLat?: number;
+  destinationLng?: number;
+  countriesCrossed?: string[];
   borderPost?: string;
   distanceKm?: number;
   estTransitHours?: number;
+  estimatedDuration?: string;
+  availabilityStatus?: RouteAvailability;
   baseRateKes: number;
   ratePerKgKes: number;
   currency?: string;
+  adminNotes?: string;
   active: boolean;
   createdAt: any;
   updatedAt: any;
@@ -475,11 +496,49 @@ export interface Office {
   country: string;
   city: string;
   address?: string;
+  lat?: number;
+  lng?: number;
   phone?: string;
   email?: string;
-  officeType: 'Headquarters' | 'Regional Depot' | 'Bonded Warehouse' | 'Border Office';
+  contactPerson?: string;
+  operatingHours?: string;
+  showContactPublicly?: boolean;
+  notes?: string;
+  officeType: FacilityCategory;
   active: boolean;
   createdAt: any;
+  updatedAt?: any;
+}
+
+export type DestinationCategory =
+  | 'City Hub'
+  | 'Port'
+  | 'Border Post'
+  | 'Approved DRC Destination'
+  | 'Industrial Zone';
+
+export interface DestinationPoint {
+  id?: string;
+  name: string;
+  country: string;
+  city: string;
+  category: DestinationCategory;
+  lat?: number;
+  lng?: number;
+  notes?: string;
+  active: boolean;
+  createdAt: any;
+  updatedAt?: any;
+}
+
+export interface CountryRecord {
+  id?: string;
+  code: string;
+  name: OperatingCountry | string;
+  currency: string;
+  active: boolean;
+  notes?: string;
+  updatedAt?: any;
 }
 
 export interface Invoice {

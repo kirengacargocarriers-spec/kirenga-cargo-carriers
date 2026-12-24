@@ -997,6 +997,119 @@ app.get('/api/public/invitations/validate', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Google Maps Platform Status & Server-Side Geocoding Proxy (CF1 CORS-safe)
+// ---------------------------------------------------------------------------
+app.get('/api/maps/status', (_req, res) => {
+  const browserKeySet = Boolean((process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim());
+  const geocodeKeySet = Boolean(
+    (process.env.GOOGLE_MAPS_SERVER_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim()
+  );
+  res.json({
+    browserKeyConfigured: browserKeySet,
+    geocodingConfigured: geocodeKeySet,
+    requiredEnvVar: 'VITE_GOOGLE_MAPS_API_KEY',
+    optionalServerEnvVar: 'GOOGLE_MAPS_SERVER_API_KEY',
+    requiredApis: [
+      'Maps JavaScript API',
+      'Routes API',
+      'Places API (New)',
+      'Geocoding API',
+    ],
+  });
+});
+
+app.post('/api/maps/geocode', async (req, res) => {
+  try {
+    const user = await verifyFirebaseRequest(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (user.role !== 'admin' && user.role !== 'super_admin') {
+      res.status(403).json({ error: 'Administrator privileges required to geocode addresses.' });
+      return;
+    }
+    if (!checkRateLimit(`geocode:${user.uid}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Geocoding rate limit reached. Please wait a moment and retry.' });
+      return;
+    }
+
+    const geocodeKey = (
+      process.env.GOOGLE_MAPS_SERVER_API_KEY ||
+      process.env.VITE_GOOGLE_MAPS_API_KEY ||
+      ''
+    ).trim();
+    if (!geocodeKey) {
+      res.status(503).json({
+        error:
+          'Geocoding API key is not configured. Set GOOGLE_MAPS_SERVER_API_KEY (or VITE_GOOGLE_MAPS_API_KEY) in your deployment environment.',
+      });
+      return;
+    }
+
+    const rawAddress = String(req.body?.address || '').trim();
+    if (rawAddress.length < 3 || rawAddress.length > 260) {
+      res.status(400).json({ error: 'Please provide a valid street address or city name to look up.' });
+      return;
+    }
+
+    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+    url.searchParams.set('address', rawAddress);
+    url.searchParams.set('key', geocodeKey);
+
+    const apiRes = await fetch(url.toString());
+    if (apiRes.status === 429) {
+      res.status(429).json({ error: 'Google Maps Geocoding quota reached. Please try again later.' });
+      return;
+    }
+    const data = (await apiRes.json().catch(() => ({}))) as {
+      status?: string;
+      error_message?: string;
+      results?: {
+        formatted_address?: string;
+        geometry?: { location?: { lat?: number; lng?: number } };
+      }[];
+    };
+
+    if (data.status === 'OVER_QUERY_LIMIT') {
+      res.status(429).json({ error: 'Google Maps Geocoding quota exceeded.' });
+      return;
+    }
+    if (data.status === 'REQUEST_DENIED') {
+      res.status(403).json({
+        error:
+          data.error_message ||
+          'Geocoding request denied. Verify that Geocoding API is enabled and key restrictions permit server calls.',
+      });
+      return;
+    }
+    if (data.status !== 'OK' || !data.results || data.results.length === 0) {
+      res.status(404).json({
+        error: 'No exact coordinates found for that address. Try adding the city and country, or enter coordinates manually.',
+      });
+      return;
+    }
+
+    const first = data.results[0];
+    const lat = first?.geometry?.location?.lat;
+    const lng = first?.geometry?.location?.lng;
+    if (typeof lat !== 'number' || typeof lng !== 'number') {
+      res.status(404).json({ error: 'Geocoding response did not include numeric coordinates.' });
+      return;
+    }
+
+    res.json({
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      formattedAddress: first.formatted_address || rawAddress,
+    });
+  } catch (err) {
+    console.error('Geocode proxy error:', err);
+    res.status(500).json({ error: 'Unable to look up address coordinates right now.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Global Search Engine Discovery: /robots.txt, /sitemap.xml, Redirects, IndexNow
 // ---------------------------------------------------------------------------
 const PUBLIC_SITEMAP_ROUTES: { path: string; changefreq: string; priority: string }[] = [

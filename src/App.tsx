@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { DEFAULT_WEBSITE_SETTINGS } from './lib/constants';
 import {
   fetchApprovedTestimonials,
+  fetchDestinations,
   fetchOffices,
   fetchRoutes,
   fetchVehicles,
@@ -23,6 +24,7 @@ import {
 } from './lib/seo';
 import type {
   CargoRoute,
+  DestinationPoint,
   Office,
   Testimonial,
   Vehicle,
@@ -95,20 +97,23 @@ const AppShell: React.FC = () => {
   const [settings, setSettings] = useState<WebsiteSettings>(DEFAULT_WEBSITE_SETTINGS);
   const [routes, setRoutes] = useState<CargoRoute[]>([]);
   const [offices, setOffices] = useState<Office[]>([]);
+  const [destinations, setDestinations] = useState<DestinationPoint[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
 
   const loadPublicData = useCallback(async () => {
-    const [cfg, rt, off, vh, tst] = await Promise.all([
+    const [cfg, rt, off, dest, vh, tst] = await Promise.all([
       fetchWebsiteSettings(),
       fetchRoutes(),
       fetchOffices(),
+      fetchDestinations(),
       fetchVehicles(),
       fetchApprovedTestimonials(),
     ]);
     setSettings(cfg);
     setRoutes(rt);
     setOffices(off);
+    setDestinations(dest);
     setVehicles(vh);
     setTestimonials(tst);
   }, []);
@@ -299,6 +304,7 @@ const AppShell: React.FC = () => {
         settings={settings}
         routes={routes}
         offices={offices}
+        destinations={destinations}
         vehicles={vehicles}
         testimonials={testimonials}
       />

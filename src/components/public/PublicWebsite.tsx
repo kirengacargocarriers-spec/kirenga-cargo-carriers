@@ -20,6 +20,7 @@ import { createSupportTicket } from '../../lib/dataService';
 import { getFriendlyErrorMessage } from '../../lib/firebase';
 import type {
   CargoRoute,
+  DestinationPoint,
   Office,
   Testimonial,
   UserAccount,
@@ -46,6 +47,7 @@ interface PublicWebsiteProps {
   settings: WebsiteSettings;
   routes: CargoRoute[];
   offices: Office[];
+  destinations?: DestinationPoint[];
   vehicles: Vehicle[];
   testimonials: Testimonial[];
 }
@@ -99,6 +101,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   settings,
   routes,
   offices,
+  destinations = [],
   vehicles,
   testimonials,
 }) => {
@@ -475,6 +478,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   heightClass="h-[460px]"
                   routes={routes}
                   offices={offices}
+                  destinations={destinations}
+                  isAdminView={account?.role === 'super_admin' || account?.role === 'admin'}
+                  onViewAllRoutes={() => go('destinations')}
                 />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-2">
@@ -643,9 +649,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               heightClass="h-[460px]"
               routes={routes}
               offices={offices}
+              destinations={destinations}
+              isAdminView={account?.role === 'super_admin' || account?.role === 'admin'}
+              onViewAllRoutes={() => {
+                const el = document.getElementById('configured-corridors-table');
+                el?.scrollIntoView({ behavior: 'smooth' });
+              }}
             />
 
-            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div id="configured-corridors-table" className="bg-white border border-slate-200 rounded-[22px] overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
                 <h2 className="text-base font-bold text-[#07111F]">Active Freight Corridors</h2>
                 <span className="text-xs text-slate-500 font-mono tabular-nums">
@@ -710,9 +722,34 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                       <p className="text-xs text-slate-600 mt-1">
                         {o.city}, {o.country}
                       </p>
-                      {o.email && <p className="text-xs text-slate-500 mt-2 font-mono">{o.email}</p>}
+                      {o.showContactPublicly !== false && o.email && (
+                        <p className="text-xs text-slate-500 mt-2 font-mono">{o.email}</p>
+                      )}
+                      {o.showContactPublicly !== false && o.phone && (
+                        <p className="text-xs text-slate-500 mt-1 font-mono">{o.phone}</p>
+                      )}
                     </div>
                   ))}
+              </div>
+            )}
+
+            {destinations.filter((d) => d.active).length > 0 && (
+              <div className="space-y-4">
+                <h2 className="font-brand text-xl font-bold text-[#080808]">Approved Regional Destinations</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {destinations
+                    .filter((d) => d.active)
+                    .map((d) => (
+                      <div key={d.id} className="bg-white border border-slate-200 rounded-[20px] p-4">
+                        <p className="text-[11px] font-semibold text-[#650F12]">{d.category}</p>
+                        <h3 className="text-sm font-bold text-[#080808] mt-0.5">{d.name}</h3>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          {d.city}, {d.country}
+                        </p>
+                        {d.notes && <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">{d.notes}</p>}
+                      </div>
+                    ))}
+                </div>
               </div>
             )}
 
@@ -883,7 +920,12 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                             <h3 className="text-sm font-bold text-[#080808]">{o.name}</h3>
                             <p className="text-xs text-slate-600 mt-1">{o.city}, {o.country}</p>
                             {o.address && <p className="text-xs text-slate-500 mt-1">{o.address}</p>}
-                            {o.email && <p className="text-xs text-slate-500 mt-2 font-mono">{o.email}</p>}
+                            {o.showContactPublicly !== false && o.email && (
+                              <p className="text-xs text-slate-500 mt-2 font-mono">{o.email}</p>
+                            )}
+                            {o.showContactPublicly !== false && o.phone && (
+                              <p className="text-xs text-slate-500 mt-1 font-mono">{o.phone}</p>
+                            )}
                           </div>
                         ))}
                       </div>

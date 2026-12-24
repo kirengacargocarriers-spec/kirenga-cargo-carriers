@@ -32,6 +32,7 @@ import {
   fetchBookingsForAdmin,
   fetchCustomers,
   fetchDepartments,
+  fetchDestinations,
   fetchDriverProfiles,
   fetchDrivers,
   fetchExpenses,
@@ -61,6 +62,7 @@ import type {
   CustomerProfile,
   CustomerReview,
   DepartmentRecord,
+  DestinationPoint,
   Driver,
   DriverProfile,
   Expense,
@@ -112,8 +114,8 @@ import {
   AdminDriversPanel,
   AdminFinancePanel,
   AdminFleetPanel,
-  AdminRoutesPanel,
 } from './admin/AdminFleetAndFinancePanels';
+import { AdminNetworkPanel } from './admin/AdminNetworkPanel';
 import {
   AdminBookingsPanel,
   AdminCustomersPanel,
@@ -145,7 +147,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'departments', label: 'Departments & Roles', icon: Building2, group: 'Workforce' },
   { id: 'fleet', label: 'Fleet Vehicles', icon: Truck, group: 'Logistics' },
   { id: 'drivers', label: 'Driver Roster', icon: UserSquare, group: 'Logistics' },
-  { id: 'routes', label: 'Routes & Destinations', icon: Map, group: 'Logistics' },
+  { id: 'routes', label: 'Eastern Africa Network', icon: Map, group: 'Logistics' },
   { id: 'warehouse', label: 'Warehouses', icon: Warehouse, group: 'Logistics' },
   { id: 'dispatch', label: 'Dispatch & Scheduling', icon: CalendarClock, group: 'Logistics' },
   { id: 'finance', label: 'Finance Control', icon: CreditCard, group: 'Finance' },
@@ -187,6 +189,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [routes, setRoutes] = useState<CargoRoute[]>([]);
   const [offices, setOffices] = useState<Office[]>([]);
+  const [destinations, setDestinations] = useState<DestinationPoint[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -226,7 +229,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setLoading(true);
     try {
       const [
-        bk, sh, vh, dr, rt, off, inv, pay, exp, cust, usr, invt, tkt, logs, notif, tst, intg, rev, subs, camp, dlogs,
+        bk, sh, vh, dr, rt, off, dest, inv, pay, exp, cust, usr, invt, tkt, logs, notif, tst, intg, rev, subs, camp, dlogs,
         stf, dprof, sinv, depts, incs,
       ] = await Promise.all([
         fetchBookingsForAdmin(),
@@ -235,6 +238,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         fetchDrivers(),
         fetchRoutes(),
         fetchOffices(),
+        fetchDestinations(),
         fetchInvoices(),
         fetchPayments(),
         fetchExpenses(),
@@ -262,6 +266,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDrivers(dr);
       setRoutes(rt);
       setOffices(off);
+      setDestinations(dest);
       setInvoices(inv);
       setPayments(pay);
       setExpenses(exp);
@@ -349,7 +354,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 heightClass="h-[560px]"
                 routes={routes}
                 offices={offices}
+                destinations={destinations}
                 vehicles={vehicles}
+                isAdminView
               />
             </div>
           )}
@@ -386,10 +393,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
           {tab === 'routes' && (
-            <AdminRoutesPanel
+            <AdminNetworkPanel
               actor={account}
-              routes={routes}
               offices={offices}
+              routes={routes}
+              destinations={destinations}
+              vehicles={vehicles}
               onChanged={async () => {
                 await loadAll();
                 await onRefreshPublic();

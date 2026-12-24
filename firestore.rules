@@ -407,18 +407,27 @@ service cloud.firestore {
 
     function isValidRoute(d) {
       return d.keys().hasAll(['code', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'baseRateKes', 'ratePerKgKes', 'active', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['code', 'originCountry', 'originCity', 'destinationCountry', 'destinationCity', 'borderPost', 'distanceKm', 'estTransitHours', 'baseRateKes', 'ratePerKgKes', 'currency', 'active', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['code', 'routeName', 'originCountry', 'originCity', 'originLat', 'originLng', 'destinationCountry', 'destinationCity', 'destinationLat', 'destinationLng', 'countriesCrossed', 'borderPost', 'distanceKm', 'estTransitHours', 'estimatedDuration', 'availabilityStatus', 'baseRateKes', 'ratePerKgKes', 'currency', 'adminNotes', 'active', 'createdAt', 'updatedAt']) &&
         isStr(d.code, 2, 30) &&
+        isOptStr(d, 'routeName', 140) &&
         isStr(d.originCountry, 2, 60) &&
         isStr(d.originCity, 2, 80) &&
+        isOptNum(d, 'originLat', -90, 90) &&
+        isOptNum(d, 'originLng', -180, 180) &&
         isStr(d.destinationCountry, 2, 60) &&
         isStr(d.destinationCity, 2, 80) &&
-        isOptStr(d, 'borderPost', 80) &&
+        isOptNum(d, 'destinationLat', -90, 90) &&
+        isOptNum(d, 'destinationLng', -180, 180) &&
+        (!('countriesCrossed' in d) || (d.countriesCrossed is list && d.countriesCrossed.size() <= 10)) &&
+        isOptStr(d, 'borderPost', 100) &&
         isOptNum(d, 'distanceKm', 0, 20000) &&
         isOptNum(d, 'estTransitHours', 0, 1000) &&
+        isOptStr(d, 'estimatedDuration', 80) &&
+        (!('availabilityStatus' in d) || d.availabilityStatus in ['Proposed', 'Available', 'Limited', 'Suspended', 'Seasonal']) &&
         d.baseRateKes is number && d.baseRateKes >= 0 && d.baseRateKes <= 50000000 &&
         d.ratePerKgKes is number && d.ratePerKgKes >= 0 && d.ratePerKgKes <= 100000 &&
         isOptStr(d, 'currency', 10) &&
+        isOptStr(d, 'adminNotes', 600) &&
         d.active is bool &&
         d.createdAt is timestamp &&
         d.updatedAt is timestamp;
@@ -426,16 +435,38 @@ service cloud.firestore {
 
     function isValidOffice(d) {
       return d.keys().hasAll(['name', 'country', 'city', 'officeType', 'active', 'createdAt']) &&
-        d.keys().hasOnly(['name', 'country', 'city', 'address', 'phone', 'email', 'officeType', 'active', 'createdAt']) &&
-        isStr(d.name, 2, 120) &&
+        d.keys().hasOnly(['name', 'country', 'city', 'address', 'lat', 'lng', 'phone', 'email', 'contactPerson', 'operatingHours', 'showContactPublicly', 'notes', 'officeType', 'active', 'createdAt', 'updatedAt']) &&
+        isStr(d.name, 2, 140) &&
         isStr(d.country, 2, 60) &&
         isStr(d.city, 2, 80) &&
         isOptStr(d, 'address', 240) &&
+        isOptNum(d, 'lat', -90, 90) &&
+        isOptNum(d, 'lng', -180, 180) &&
         isOptStr(d, 'phone', 40) &&
         isOptStr(d, 'email', 160) &&
-        d.officeType in ['Headquarters', 'Regional Depot', 'Bonded Warehouse', 'Border Office'] &&
+        isOptStr(d, 'contactPerson', 120) &&
+        isOptStr(d, 'operatingHours', 120) &&
+        isOptBool(d, 'showContactPublicly') &&
+        isOptStr(d, 'notes', 500) &&
+        d.officeType in ['Headquarters', 'Branch Office', 'Regional Depot', 'Warehouse', 'Bonded Warehouse', 'Cargo Collection Point', 'Distribution Centre', 'Border Office'] &&
         d.active is bool &&
-        d.createdAt is timestamp;
+        d.createdAt is timestamp &&
+        (!('updatedAt' in d) || d.updatedAt is timestamp);
+    }
+
+    function isValidDestination(d) {
+      return d.keys().hasAll(['name', 'country', 'city', 'category', 'active', 'createdAt']) &&
+        d.keys().hasOnly(['name', 'country', 'city', 'category', 'lat', 'lng', 'notes', 'active', 'createdAt', 'updatedAt']) &&
+        isStr(d.name, 2, 140) &&
+        isStr(d.country, 2, 60) &&
+        isStr(d.city, 2, 80) &&
+        d.category in ['City Hub', 'Port', 'Border Post', 'Approved DRC Destination', 'Industrial Zone'] &&
+        isOptNum(d, 'lat', -90, 90) &&
+        isOptNum(d, 'lng', -180, 180) &&
+        isOptStr(d, 'notes', 500) &&
+        d.active is bool &&
+        d.createdAt is timestamp &&
+        (!('updatedAt' in d) || d.updatedAt is timestamp);
     }
 
     function isValidInvoice(d) {
@@ -967,6 +998,47 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt;
 
       allow delete: if isValidId(officeId) && isAdmin();
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId);
+      allow list: if true;
+
+      allow create: if isValidId(warehouseId) &&
+        isAdmin() &&
+        isValidOffice(incoming()) &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(warehouseId) &&
+        isAdmin() &&
+        isValidOffice(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(warehouseId) && isAdmin();
+    }
+
+    match /destinations/{destinationId} {
+      allow get: if isValidId(destinationId);
+      allow list: if true;
+
+      allow create: if isValidId(destinationId) &&
+        isAdmin() &&
+        isValidDestination(incoming()) &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(destinationId) &&
+        isAdmin() &&
+        isValidDestination(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(destinationId) && isAdmin();
+    }
+
+    match /countries/{countryId} {
+      allow get: if isValidId(countryId);
+      allow list: if true;
+      allow create, update: if isValidId(countryId) && isAdmin();
+      allow delete: if isValidId(countryId) && isSuperAdmin();
     }
 
     // -------------------------------------------------------------------------
