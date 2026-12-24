@@ -33,6 +33,30 @@ const isProd = process.env.NODE_ENV === 'production';
 app.set('trust proxy', true);
 app.use(express.json({ limit: '1mb' }));
 
+// Global security & search-indexing hygiene headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'on');
+
+  const pathLower = req.path.toLowerCase();
+  const hasInviteParam = typeof req.query.invite === 'string' && req.query.invite.length > 0;
+  const isPrivatePath =
+    hasInviteParam ||
+    pathLower.startsWith('/api/') ||
+    pathLower === '/login' ||
+    pathLower.startsWith('/admin') ||
+    pathLower.startsWith('/staff') ||
+    pathLower.startsWith('/driver') ||
+    pathLower.startsWith('/customer') ||
+    pathLower.startsWith('/register');
+
+  if (isPrivatePath) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  }
+  next();
+});
+
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -971,6 +995,120 @@ app.get('/api/public/invitations/validate', async (req, res) => {
     res.status(500).json({ valid: false, error: 'Unable to validate invitation link right now.' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Global Search Engine Discovery: /robots.txt, /sitemap.xml, Redirects, IndexNow
+// ---------------------------------------------------------------------------
+const PUBLIC_SITEMAP_ROUTES: { path: string; changefreq: string; priority: string }[] = [
+  { path: '/', changefreq: 'weekly', priority: '1.0' },
+  { path: '/services', changefreq: 'monthly', priority: '0.9' },
+  { path: '/destinations', changefreq: 'monthly', priority: '0.9' },
+  { path: '/fleet', changefreq: 'monthly', priority: '0.8' },
+  { path: '/track', changefreq: 'daily', priority: '0.9' },
+  { path: '/book', changefreq: 'weekly', priority: '0.9' },
+  { path: '/about', changefreq: 'monthly', priority: '0.7' },
+  { path: '/contact', changefreq: 'monthly', priority: '0.8' },
+  { path: '/kenya-cargo-services', changefreq: 'monthly', priority: '0.9' },
+  { path: '/uganda-cargo-services', changefreq: 'monthly', priority: '0.8' },
+  { path: '/tanzania-cargo-services', changefreq: 'monthly', priority: '0.8' },
+  { path: '/rwanda-cargo-services', changefreq: 'monthly', priority: '0.8' },
+  { path: '/drc-cargo-services', changefreq: 'monthly', priority: '0.8' },
+  { path: '/terms', changefreq: 'yearly', priority: '0.3' },
+  { path: '/privacy', changefreq: 'yearly', priority: '0.3' },
+  { path: '/shipping-policy', changefreq: 'yearly', priority: '0.4' },
+];
+
+function resolveCanonicalBaseUrl(req: express.Request): string {
+  const configured = (process.env.SITE_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\/[a-zA-Z0-9.:-]+$/.test(configured)) {
+    return configured;
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+app.get('/robots.txt', (req, res) => {
+  const baseUrl = resolveCanonicalBaseUrl(req);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /api/',
+      'Disallow: /admin',
+      'Disallow: /staff',
+      'Disallow: /driver',
+      'Disallow: /customer',
+      'Disallow: /login',
+      'Disallow: /register',
+      'Disallow: /*?invite=',
+      '',
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      '',
+    ].join('\n')
+  );
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  const baseUrl = resolveCanonicalBaseUrl(req);
+  const lastmod = new Date().toISOString().slice(0, 10);
+  const urls = PUBLIC_SITEMAP_ROUTES.map(
+    (r) =>
+      `  <url>\n    <loc>${escapeXml(`${baseUrl}${r.path}`)}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+  ).join('\n');
+
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`
+  );
+});
+
+// Optional IndexNow ownership key verification (active ONLY when owner sets INDEXNOW_KEY env var)
+app.get('/:filename.txt', (req, res, next) => {
+  const key = (process.env.INDEXNOW_KEY || '').trim();
+  if (key && req.params.filename === key) {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(key);
+    return;
+  }
+  next();
+});
+
+// Clean SEO redirects for legacy/alias paths
+const LEGACY_REDIRECTS: Record<string, string> = {
+  '/home': '/',
+  '/tracking': '/track',
+  '/track-shipment': '/track',
+  '/booking': '/book',
+  '/book-cargo': '/book',
+  '/about-us': '/about',
+  '/contact-us': '/contact',
+  '/our-services': '/services',
+  '/our-fleet': '/fleet',
+  '/routes': '/destinations',
+};
+for (const [fromPath, toPath] of Object.entries(LEGACY_REDIRECTS)) {
+  app.get(fromPath, (_req, res) => {
+    res.redirect(301, toPath);
+  });
+}
 
 async function startServer() {
   if (!isProd) {

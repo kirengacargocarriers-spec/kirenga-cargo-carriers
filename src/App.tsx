@@ -15,6 +15,12 @@ import {
   fetchVehicles,
   fetchWebsiteSettings,
 } from './lib/dataService';
+import {
+  applyPrivatePageSeo,
+  applyPublicPageSeo,
+  PUBLIC_SEO_META,
+  resolvePublicPageFromPath,
+} from './lib/seo';
 import type {
   CargoRoute,
   Office,
@@ -36,8 +42,49 @@ const AppShell: React.FC = () => {
     }
   });
   const [view, setView] = useState<ViewMode>(() => (inviteToken ? 'invite' : 'public'));
-  const [publicPage, setPublicPage] = useState<PublicPage>('home');
+  const [publicPage, setPublicPage] = useState<PublicPage>(() => {
+    try {
+      return resolvePublicPageFromPath(window.location.pathname) || 'home';
+    } catch {
+      return 'home';
+    }
+  });
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  const handleNavigatePublic = useCallback((nextPage: PublicPage) => {
+    setPublicPage(nextPage);
+    try {
+      const targetPath = PUBLIC_SEO_META[nextPage].path;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ publicPage: nextPage }, '', targetPath);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const t = params.get('invite');
+        if (t && t.trim()) {
+          setInviteToken(t.trim());
+          setView('invite');
+          return;
+        }
+        const matched = resolvePublicPageFromPath(window.location.pathname);
+        if (matched) {
+          setPublicPage(matched);
+          setView('public');
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     const handler = () => setMapsQuotaExceeded(true);
@@ -77,6 +124,28 @@ const AppShell: React.FC = () => {
       setView('workspace');
     }
   }, [account, loading, view]);
+
+  useEffect(() => {
+    if (view === 'public') {
+      applyPublicPageSeo(publicPage, settings);
+      return;
+    }
+    if (view === 'login') {
+      applyPrivatePageSeo('Sign In');
+      return;
+    }
+    if (view === 'invite') {
+      applyPrivatePageSeo('Employee Registration');
+      return;
+    }
+    const workspaceLabel =
+      account?.role === 'super_admin' || account?.role === 'admin'
+        ? 'Admin Control Centre'
+        : account?.role === 'staff'
+        ? 'Staff Workplace'
+        : 'Customer Portal';
+    applyPrivatePageSeo(workspaceLabel);
+  }, [view, publicPage, settings, account?.role]);
 
   if (view === 'invite' && inviteToken) {
     return (
@@ -223,7 +292,7 @@ const AppShell: React.FC = () => {
       {quotaBanner}
       <PublicWebsite
         page={publicPage}
-        onNavigate={setPublicPage}
+        onNavigate={handleNavigatePublic}
         onOpenLogin={() => setView('login')}
         onOpenWorkspace={() => setView('workspace')}
         account={account}

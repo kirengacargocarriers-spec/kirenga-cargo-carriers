@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   Globe2,
   MapPin,
@@ -31,20 +32,10 @@ import { EasternAfricaMap } from '../shared/EasternAfricaMap';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusText } from '../shared/StatusText';
 import { TrackingLookup } from '../shared/TrackingLookup';
+import { COUNTRY_SEO_PAGES, type SeoPublicPageId } from '../../lib/seo';
 import { ReviewsAndNewsletter } from './ReviewsAndNewsletter';
 
-export type PublicPage =
-  | 'home'
-  | 'services'
-  | 'destinations'
-  | 'fleet'
-  | 'track'
-  | 'book'
-  | 'about'
-  | 'contact'
-  | 'terms'
-  | 'privacy'
-  | 'shipping-policy';
+export type PublicPage = SeoPublicPageId;
 
 interface PublicWebsiteProps {
   page: PublicPage;
@@ -163,14 +154,21 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const activeCountrySeo = COUNTRY_SEO_PAGES.find((c) => c.pageId === page) || null;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F5F2] text-[#080808]">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+
       {/* Corporate Navigation Header */}
       <header className="sticky top-0 z-40 bg-[#080808]/95 backdrop-blur-sm border-b border-[#D4AF37]/30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => go('home')}
+            aria-label={`${settings.companyName} home`}
             className="whitespace-nowrap shrink-0"
           >
             <BrandMark
@@ -181,12 +179,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             />
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-[13px] font-semibold text-slate-200">
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-[13px] font-semibold text-slate-200">
             {navLinks.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => go(item.id)}
+                aria-current={page === item.id ? 'page' : undefined}
                 className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
                   item.id === 'book'
                     ? 'px-4 py-2 bg-[#D4AF37] hover:bg-[#F4D58A] text-[#080808] rounded-full border-transparent shadow-sm'
@@ -211,6 +210,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             <button
               type="button"
               aria-label="Toggle navigation menu"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-primary-nav"
               onClick={() => setMobileMenuOpen((v) => !v)}
               className="md:hidden p-2 rounded-full text-[#F4D58A] hover:text-white hover:bg-white/10"
             >
@@ -220,7 +221,11 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
         </div>
 
         {mobileMenuOpen && (
-          <div className="md:hidden bg-[#080808] border-t border-[#D4AF37]/25 px-4 py-4 space-y-1.5 rounded-b-[22px]">
+          <nav
+            id="mobile-primary-nav"
+            aria-label="Mobile navigation"
+            className="md:hidden bg-[#080808] border-t border-[#D4AF37]/25 px-4 py-4 space-y-1.5 rounded-b-[22px]"
+          >
             {[
               ...navLinks,
               { id: 'about' as PublicPage, label: 'About Us' },
@@ -230,16 +235,17 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => go(item.id)}
+                aria-current={page === item.id ? 'page' : undefined}
                 className="block w-full text-left px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#380808] hover:text-[#F4D58A] rounded-[16px]"
               >
                 {item.label}
               </button>
             ))}
-          </div>
+          </nav>
         )}
       </header>
 
-      <main className="flex-1">
+      <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
         {page === 'home' && (
           <>
             {/* Hero Section */}
@@ -249,6 +255,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   src={settings.heroBannerUrl || ASSETS.hero}
                   alt="Kirenga Cargo Carriers commercial freight trucks on East African highway"
                   className="w-full h-full object-cover object-center opacity-45"
+                  priority
                 />
                 <div className="absolute inset-0 bg-gradient-to-r from-[#080808]/95 via-[#380808]/65 to-[#080808]/45" />
               </div>
@@ -312,6 +319,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   <div className="lg:col-span-6">
                     <input
                       type="text"
+                      aria-label="Shipment tracking reference"
                       value={heroTrackInput}
                       onChange={(e) => setHeroTrackInput(e.target.value.toUpperCase())}
                       placeholder="e.g. KCC-26-XXXXXX"
@@ -470,16 +478,29 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-2">
-                  {OPERATING_COUNTRIES.map((c) => (
-                    <div key={c.code} className="p-5 border border-slate-200/80 hover:border-[#D4AF37] rounded-[20px] shadow-sm bg-[#F6F5F2] transition-all">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[#080808] text-sm">{c.name}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-[#650F12]/10 text-[10px] font-mono font-bold text-[#650F12]">{c.code}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 mt-2 leading-relaxed">{c.hubs.slice(0, 3).join(' · ')}</p>
-                      <p className="text-[10px] font-mono text-slate-500 mt-2">{c.currency}</p>
-                    </div>
-                  ))}
+                  {OPERATING_COUNTRIES.map((c) => {
+                    const targetPage = COUNTRY_SEO_PAGES.find((p) => p.country === c.name)?.pageId || 'destinations';
+                    return (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => go(targetPage)}
+                        className="text-left p-5 border border-slate-200/80 hover:border-[#D4AF37] rounded-[20px] shadow-sm bg-[#F6F5F2] transition-all group"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#080808] text-sm group-hover:text-[#650F12] transition-colors">{c.name}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#650F12]/10 text-[10px] font-mono font-bold text-[#650F12]">{c.code}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-2 leading-relaxed">{c.hubs.slice(0, 3).join(' · ')}</p>
+                        <div className="flex items-center justify-between mt-3">
+                          <span className="text-[10px] font-mono text-slate-500">{c.currency}</span>
+                          <span className="text-[11px] font-semibold text-[#650F12] inline-flex items-center gap-1">
+                            Explore <ArrowRight className="w-3 h-3" />
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </section>
@@ -535,6 +556,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <div key={idx} className="bg-[#F6F5F2] border border-slate-200/80 rounded-[20px] px-5">
                       <button
                         type="button"
+                        aria-expanded={openFaq === idx}
                         onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
                         className="w-full py-4 flex items-center justify-between gap-4 text-left"
                       >
@@ -679,12 +701,12 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 {offices
                   .filter((o) => o.active)
                   .map((o) => (
-                    <div key={o.id} className="bg-white border border-slate-200 rounded-lg p-5">
+                    <div key={o.id} className="bg-white border border-slate-200 rounded-[22px] p-5">
                       <div className="flex items-center gap-2 text-xs text-slate-500 mb-1">
-                        <MapPin className="w-3.5 h-3.5 text-[#0369A1]" />
+                        <MapPin className="w-3.5 h-3.5 text-[#650F12]" />
                         <span>{o.officeType}</span>
                       </div>
-                      <h3 className="text-sm font-bold text-[#07111F]">{o.name}</h3>
+                      <h3 className="text-sm font-bold text-[#080808]">{o.name}</h3>
                       <p className="text-xs text-slate-600 mt-1">
                         {o.city}, {o.country}
                       </p>
@@ -693,6 +715,201 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   ))}
               </div>
             )}
+
+            <div className="space-y-4">
+              <h2 className="font-brand text-xl font-bold text-[#080808]">Dedicated Country Cargo Pages</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                {COUNTRY_SEO_PAGES.map((c) => (
+                  <button
+                    key={c.pageId}
+                    type="button"
+                    onClick={() => go(c.pageId)}
+                    className="text-left p-5 bg-white border border-slate-200/80 hover:border-[#D4AF37] rounded-[20px] shadow-sm transition-all"
+                  >
+                    <p className="text-sm font-bold text-[#080808]">{c.country}</p>
+                    <p className="text-xs text-slate-600 mt-1.5 line-clamp-2">{c.tagline}</p>
+                    <span className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-[#650F12]">
+                      View corridor <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activeCountrySeo && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-10">
+            <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <button type="button" onClick={() => go('home')} className="hover:text-[#650F12] underline-offset-2 hover:underline">
+                Home
+              </button>
+              <span aria-hidden="true">/</span>
+              <button type="button" onClick={() => go('destinations')} className="hover:text-[#650F12] underline-offset-2 hover:underline">
+                Destinations
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="font-semibold text-[#080808]">{activeCountrySeo.country}</span>
+            </nav>
+
+            <div className="rounded-[26px] bg-gradient-to-br from-[#080808] via-[#2D080A] to-[#0B1424] border border-[#D4AF37]/35 text-white p-8 sm:p-10 space-y-5 shadow-[0_20px_50px_-20px_rgba(8,8,8,0.5)]">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#D4AF37]">
+                Regional Cargo Corridor · {activeCountrySeo.country}
+              </p>
+              <h1 className="font-brand text-3xl sm:text-4xl font-bold text-[#F4D58A] tracking-wide max-w-4xl">
+                {activeCountrySeo.heading}
+              </h1>
+              <p className="text-base text-slate-200 max-w-3xl leading-relaxed">
+                {activeCountrySeo.tagline}
+              </p>
+              <p className="text-sm text-slate-300 max-w-3xl leading-relaxed">
+                {activeCountrySeo.overview}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => go('book')}
+                  className="px-6 py-3 bg-gradient-to-r from-[#D4AF37] to-[#F4D58A] text-[#080808] text-sm font-bold rounded-[18px] inline-flex items-center gap-2 hover:brightness-105 transition-all"
+                >
+                  Book Cargo <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => go('track')}
+                  className="px-6 py-3 border border-[#D4AF37]/60 text-[#F4D58A] hover:bg-[#380808] text-sm font-semibold rounded-[18px] transition-colors"
+                >
+                  Track Shipment
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-[24px] p-7 space-y-4">
+                <h2 className="font-brand text-xl font-bold text-[#080808]">Operational Highlights</h2>
+                <ul className="space-y-3">
+                  {activeCountrySeo.highlights.map((h) => (
+                    <li key={h} className="flex items-start gap-3 text-sm text-slate-700 leading-relaxed">
+                      <CheckCircle2 className="w-4 h-4 text-[#650F12] shrink-0 mt-0.5" />
+                      <span>{h}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-[24px] p-7 space-y-4">
+                <h2 className="font-brand text-xl font-bold text-[#080808]">Typical Cargo Handled</h2>
+                <div className="flex flex-wrap gap-2">
+                  {activeCountrySeo.cargoTypes.map((ct) => (
+                    <span
+                      key={ct}
+                      className="px-3.5 py-2 rounded-full bg-[#F6F5F2] border border-slate-200 text-xs font-semibold text-[#080808]"
+                    >
+                      {ct}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed pt-2">
+                  All cross-border consignments remain subject to customs clearance requirements, prohibited goods screening, and confirmed dispatch approval.
+                </p>
+              </div>
+            </div>
+
+            {(() => {
+              const countryRoutes = routes.filter(
+                (r) =>
+                  r.active &&
+                  (r.originCountry === activeCountrySeo.country ||
+                    r.destinationCountry === activeCountrySeo.country)
+              );
+              const countryOffices = offices.filter(
+                (o) => o.active && o.country === activeCountrySeo.country
+              );
+              return (
+                <>
+                  <div className="bg-white border border-slate-200/80 rounded-[24px] overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+                      <h2 className="font-brand text-lg font-bold text-[#080808]">
+                        Published Corridors Serving {activeCountrySeo.country}
+                      </h2>
+                      <span className="text-xs text-slate-500 font-mono tabular-nums">
+                        {countryRoutes.length} active
+                      </span>
+                    </div>
+                    {countryRoutes.length === 0 ? (
+                      <div className="p-7 text-sm text-slate-600 leading-relaxed">
+                        No published route tariffs are currently listed for {activeCountrySeo.country} in the live database. You may still submit a booking enquiry online for operations review and quotation.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm text-left">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                            <tr>
+                              <th className="px-5 py-3">Code</th>
+                              <th className="px-5 py-3">Origin</th>
+                              <th className="px-5 py-3">Destination</th>
+                              <th className="px-5 py-3">Border Post</th>
+                              <th className="px-5 py-3 text-right">Base Rate</th>
+                              <th className="px-5 py-3 text-right">Rate / kg</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {countryRoutes.map((r) => (
+                              <tr key={r.id} className="hover:bg-slate-50">
+                                <td className="px-5 py-3 font-mono font-semibold text-[#080808]">{r.code}</td>
+                                <td className="px-5 py-3">{r.originCity}, {r.originCountry}</td>
+                                <td className="px-5 py-3">{r.destinationCity}, {r.destinationCountry}</td>
+                                <td className="px-5 py-3 text-slate-600">{r.borderPost || '—'}</td>
+                                <td className="px-5 py-3 text-right font-mono tabular-nums">{formatKes(r.baseRateKes)}</td>
+                                <td className="px-5 py-3 text-right font-mono tabular-nums">{formatKes(r.ratePerKgKes)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {countryOffices.length > 0 && (
+                    <div className="space-y-4">
+                      <h2 className="font-brand text-lg font-bold text-[#080808]">
+                        Registered Facilities in {activeCountrySeo.country}
+                      </h2>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                        {countryOffices.map((o) => (
+                          <div key={o.id} className="bg-white border border-slate-200/80 rounded-[22px] p-5">
+                            <div className="flex items-center gap-2 text-xs text-slate-500 mb-1">
+                              <MapPin className="w-3.5 h-3.5 text-[#650F12]" />
+                              <span>{o.officeType}</span>
+                            </div>
+                            <h3 className="text-sm font-bold text-[#080808]">{o.name}</h3>
+                            <p className="text-xs text-slate-600 mt-1">{o.city}, {o.country}</p>
+                            {o.address && <p className="text-xs text-slate-500 mt-1">{o.address}</p>}
+                            {o.email && <p className="text-xs text-slate-500 mt-2 font-mono">{o.email}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
+            <div className="space-y-3 pt-2">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.1em] text-[#650F12]">
+                Explore Other Regional Corridors
+              </h2>
+              <div className="flex flex-wrap gap-2.5">
+                {COUNTRY_SEO_PAGES.filter((c) => c.pageId !== activeCountrySeo.pageId).map((c) => (
+                  <button
+                    key={c.pageId}
+                    type="button"
+                    onClick={() => go(c.pageId)}
+                    className="px-4 py-2 rounded-full bg-white border border-slate-200 hover:border-[#D4AF37] text-xs font-semibold text-[#080808] transition-colors"
+                  >
+                    {c.country} Cargo Services
+                  </button>
+                ))}
+              </div>
+            </div>
           </section>
         )}
 
@@ -852,32 +1069,32 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </div>
               </div>
 
-              <form onSubmit={handleContactSubmit} className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-6 sm:p-8 space-y-4">
+              <form onSubmit={handleContactSubmit} className="lg:col-span-7 bg-white border border-slate-200 rounded-[24px] p-6 sm:p-8 space-y-4">
                 <h2 className="text-lg font-bold text-[#07111F]">Send a support enquiry</h2>
-                {contactError && <p className="p-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-md">{contactError}</p>}
-                {contactResult && <p className="p-3 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">{contactResult}</p>}
+                {contactError && <p role="alert" className="p-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-[14px]">{contactError}</p>}
+                {contactResult && <p role="status" className="p-3 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-[14px]">{contactResult}</p>}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Your name *</label>
-                    <input required value={contactName} onChange={(e) => setContactName(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm" />
+                    <label htmlFor="contact-name" className="block text-xs font-semibold text-slate-700 mb-1.5">Your name *</label>
+                    <input id="contact-name" required value={contactName} onChange={(e) => setContactName(e.target.value)} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-[14px] text-sm" />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Email address *</label>
-                    <input required type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm" />
+                    <label htmlFor="contact-email" className="block text-xs font-semibold text-slate-700 mb-1.5">Email address *</label>
+                    <input id="contact-email" required type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-[14px] text-sm" />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Subject *</label>
-                  <input required value={contactSubject} onChange={(e) => setContactSubject(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm" />
+                  <label htmlFor="contact-subject" className="block text-xs font-semibold text-slate-700 mb-1.5">Subject *</label>
+                  <input id="contact-subject" required value={contactSubject} onChange={(e) => setContactSubject(e.target.value)} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-[14px] text-sm" />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Message *</label>
-                  <textarea required rows={4} value={contactMsg} onChange={(e) => setContactMsg(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm" />
+                  <label htmlFor="contact-message" className="block text-xs font-semibold text-slate-700 mb-1.5">Message *</label>
+                  <textarea id="contact-message" required rows={4} value={contactMsg} onChange={(e) => setContactMsg(e.target.value)} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-[14px] text-sm" />
                 </div>
                 <button
                   type="submit"
                   disabled={contactBusy}
-                  className="px-6 py-2.5 bg-[#07111F] hover:bg-[#0F213D] disabled:opacity-60 text-white text-sm font-semibold rounded-md transition-colors"
+                  className="px-6 py-2.5 bg-[#080808] hover:bg-[#380808] disabled:opacity-60 text-[#F4D58A] text-sm font-semibold rounded-[16px] transition-colors"
                 >
                   {contactBusy ? 'Submitting…' : 'Submit enquiry'}
                 </button>
@@ -910,8 +1127,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
 
       {/* Rounded Premium Corporate Footer */}
       <footer className="bg-[#080808] text-slate-300 border-t-2 border-[#D4AF37]/40 mt-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-4 gap-8">
-          <div className="md:col-span-2">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-8">
+          <div className="lg:col-span-2">
             <BrandMark
               logoUrl={settings.logoUrl}
               companyName={settings.companyName}
@@ -931,6 +1148,16 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               <li><button type="button" onClick={() => go('destinations')} className="hover:text-[#F4D58A]">Destinations</button></li>
               <li><button type="button" onClick={() => go('fleet')} className="hover:text-[#F4D58A]">Our Fleet</button></li>
               <li><button type="button" onClick={() => go('contact')} className="hover:text-[#F4D58A]">Contact &amp; Support</button></li>
+            </ul>
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-[#F4D58A] uppercase tracking-[0.08em] mb-3">Regional Corridors</p>
+            <ul className="space-y-2 text-xs text-slate-400">
+              <li><button type="button" onClick={() => go('kenya-cargo-services')} className="hover:text-[#F4D58A]">Kenya Cargo Services</button></li>
+              <li><button type="button" onClick={() => go('uganda-cargo-services')} className="hover:text-[#F4D58A]">Uganda Cargo Services</button></li>
+              <li><button type="button" onClick={() => go('tanzania-cargo-services')} className="hover:text-[#F4D58A]">Tanzania Cargo Services</button></li>
+              <li><button type="button" onClick={() => go('rwanda-cargo-services')} className="hover:text-[#F4D58A]">Rwanda Cargo Services</button></li>
+              <li><button type="button" onClick={() => go('drc-cargo-services')} className="hover:text-[#F4D58A]">Approved DRC Cargo</button></li>
             </ul>
           </div>
           <div>

@@ -7,6 +7,7 @@ interface MediaFallbackProps {
   alt: string;
   className?: string;
   title?: string;
+  priority?: boolean;
 }
 
 export const MediaFallback: React.FC<MediaFallbackProps> = ({
@@ -14,6 +15,7 @@ export const MediaFallback: React.FC<MediaFallbackProps> = ({
   alt,
   className = '',
   title,
+  priority = false,
 }) => {
   const [failed, setFailed] = useState(false);
   const valid = Boolean(src && isValidHttpUrl(src) && !failed);
@@ -39,6 +41,8 @@ export const MediaFallback: React.FC<MediaFallbackProps> = ({
     <img
       src={src}
       alt={alt}
+      loading={priority ? 'eager' : 'lazy'}
+      decoding={priority ? 'sync' : 'async'}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
