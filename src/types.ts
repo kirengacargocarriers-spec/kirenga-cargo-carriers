@@ -170,9 +170,20 @@ export interface DepartmentRecord {
   createdAt?: any;
 }
 
+export interface CustomerNotificationPreferences {
+  emailUpdates?: boolean;
+  shipmentAlerts?: boolean;
+  invoiceAlerts?: boolean;
+  marketing?: boolean;
+}
+
 export interface CustomerProfile {
   id?: string;
+  uid?: string;
+  customerId?: string;
   ownerUid?: string;
+  firstName?: string;
+  lastName?: string;
   fullName: string;
   companyName?: string;
   email: string;
@@ -180,7 +191,15 @@ export interface CustomerProfile {
   country: OperatingCountry;
   city?: string;
   address?: string;
+  profilePhotoUrl?: string;
   status: 'active' | 'suspended';
+  accountStatus?: 'active' | 'pending_verification' | 'suspended';
+  emailVerified?: boolean;
+  notificationPreferences?: CustomerNotificationPreferences;
+  marketingConsent?: boolean;
+  termsAccepted?: boolean;
+  privacyAccepted?: boolean;
+  consentTimestamp?: any;
   createdAt: any;
   updatedAt: any;
 }
@@ -692,7 +711,8 @@ export type UploadCategory =
   | 'driver_doc'
   | 'vehicle_media'
   | 'pod'
-  | 'support_attachment';
+  | 'support_attachment'
+  | 'promotion_media';
 
 export interface FileMetadata {
   id: string;
@@ -760,3 +780,81 @@ export interface NewsletterDeliveryLog {
   providerMessageId?: string;
   sentAt: any;
 }
+
+export type CampaignStatus = 'draft' | 'scheduled' | 'published' | 'disabled' | 'expired';
+
+export type CampaignPlacement =
+  | 'hero_banner'
+  | 'poster'
+  | 'announcement_bar'
+  | 'popup'
+  | 'service_page';
+
+export type CampaignAudience = 'public' | 'customers_only';
+
+export type CampaignThemeAccent = 'navy_gold' | 'maroon_gold' | 'festive_red_gold' | 'black_gold';
+
+export interface CampaignCategoryRecord {
+  id?: string;
+  name: string;
+  slug: string;
+  description?: string;
+  isDefault?: boolean;
+  active: boolean;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface PromotionCampaign {
+  id?: string;
+  title: string;
+  message: string;
+  category: string;
+  imageUrls: string[];
+  ctaLabel?: string;
+  ctaTarget?: string;
+  placements: CampaignPlacement[];
+  audience: CampaignAudience;
+  themeAccent?: CampaignThemeAccent;
+  priority: number;
+  status: CampaignStatus;
+  enabled: boolean;
+  startDate?: string;
+  expiryDate?: string;
+  impressions: number;
+  posterViews: number;
+  buttonClicks: number;
+  createdByUid?: string;
+  createdByEmail?: string;
+  isStarterTemplate?: boolean;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export type AnnouncementType =
+  | 'Operating Hours'
+  | 'Holiday Schedule'
+  | 'New Route'
+  | 'Shipment Delay'
+  | 'Service Availability'
+  | 'Public Holiday'
+  | 'Safety Notice'
+  | 'Customer Notice';
+
+export interface SiteAnnouncement {
+  id?: string;
+  title: string;
+  message: string;
+  type: AnnouncementType;
+  audience: CampaignAudience;
+  priority: number;
+  enabled: boolean;
+  startDate?: string;
+  expiryDate?: string;
+  ctaLabel?: string;
+  ctaTarget?: string;
+  createdByUid?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+

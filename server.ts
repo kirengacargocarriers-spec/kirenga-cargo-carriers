@@ -997,6 +997,91 @@ app.get('/api/public/invitations/validate', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Public Customer Self-Registration Validation (rate-limited, never logs passwords)
+// ---------------------------------------------------------------------------
+app.post('/api/customer/validate-registration', (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'anon')
+    .split(',')[0]
+    .trim();
+  if (!checkRateLimit(`cust_reg:${ip}`, 20, 15 * 60 * 1000)) {
+    res.status(429).json({ error: 'Too many registration attempts. Please wait a few minutes and try again.' });
+    return;
+  }
+
+  const firstName = String(req.body?.firstName || '').trim();
+  const lastName = String(req.body?.lastName || '').trim();
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const phone = String(req.body?.phone || '').trim();
+  const country = String(req.body?.country || '').trim();
+  const city = String(req.body?.city || '').trim();
+  const address = String(req.body?.address || '').trim();
+  const termsAccepted = Boolean(req.body?.termsAccepted);
+  const privacyAccepted = Boolean(req.body?.privacyAccepted);
+  const marketingConsent = Boolean(req.body?.marketingConsent);
+
+  const allowedCountries = new Set([
+    'Kenya',
+    'Uganda',
+    'Tanzania',
+    'Rwanda',
+    'Democratic Republic of Congo',
+  ]);
+
+  if (firstName.length < 2 || firstName.length > 80) {
+    res.status(400).json({ error: 'Please enter a valid first name (2–80 characters).' });
+    return;
+  }
+  if (lastName.length < 2 || lastName.length > 80) {
+    res.status(400).json({ error: 'Please enter a valid last name (2–80 characters).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (phone.length < 6 || phone.length > 40) {
+    res.status(400).json({ error: 'Please enter a valid phone number.' });
+    return;
+  }
+  if (!allowedCountries.has(country)) {
+    res.status(400).json({ error: 'Please select one of our operating countries.' });
+    return;
+  }
+  if (city.length < 2 || city.length > 80) {
+    res.status(400).json({ error: 'Please enter a valid city name.' });
+    return;
+  }
+  if (address.length < 3 || address.length > 240) {
+    res.status(400).json({ error: 'Please enter your residential or business address.' });
+    return;
+  }
+  if (!termsAccepted || !privacyAccepted) {
+    res.status(400).json({
+      error: 'You must accept the Terms and Conditions and Privacy Policy to create an account.',
+    });
+    return;
+  }
+
+  res.json({
+    valid: true,
+    assignedRole: 'customer',
+    normalized: {
+      firstName,
+      lastName,
+      fullName: `${firstName} ${lastName}`.slice(0, 120),
+      email,
+      phone,
+      country,
+      city,
+      address,
+      termsAccepted: true,
+      privacyAccepted: true,
+      marketingConsent,
+    },
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Google Maps Platform Status & Server-Side Geocoding Proxy (CF1 CORS-safe)
 // ---------------------------------------------------------------------------
 app.get('/api/maps/status', (_req, res) => {

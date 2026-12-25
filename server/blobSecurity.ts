@@ -12,7 +12,8 @@ export type UploadCategory =
   | 'driver_doc'
   | 'vehicle_media'
   | 'pod'
-  | 'support_attachment';
+  | 'support_attachment'
+  | 'promotion_media';
 
 export interface CategoryPolicy {
   access: 'public' | 'private';
@@ -85,6 +86,12 @@ export const CATEGORY_POLICIES: Record<UploadCategory, CategoryPolicy> = {
     allowedMimes: DOC_AND_IMAGE_MIMES,
     label: 'Support Attachment',
   },
+  promotion_media: {
+    access: 'public',
+    maxBytes: 8 * 1024 * 1024,
+    allowedMimes: IMAGE_MIMES,
+    label: 'Promotional Campaign Poster / Media',
+  },
 };
 
 export function isValidCategory(value: unknown): value is UploadCategory {
@@ -152,10 +159,10 @@ export async function canUploadToCategory(
     entityId?: string;
   }
 ): Promise<{ allowed: boolean; reason?: string }> {
-  if (category === 'branding_logo' || category === 'branding_banner') {
+  if (category === 'branding_logo' || category === 'branding_banner' || category === 'promotion_media') {
     return isAdmin(user)
       ? { allowed: true }
-      : { allowed: false, reason: 'Only administrators can upload company branding assets.' };
+      : { allowed: false, reason: 'Only administrators can upload company branding or promotional campaign media.' };
   }
 
   if (category === 'profile_photo') {
@@ -289,7 +296,7 @@ export function canDeleteFileRecord(
 ): boolean {
   if (isAdmin(user)) return true;
   const category = String(fileDoc.category || '');
-  if (category === 'branding_logo' || category === 'branding_banner') {
+  if (category === 'branding_logo' || category === 'branding_banner' || category === 'promotion_media') {
     return false;
   }
   if (fileDoc.uploadedByUid === user.uid) return true;

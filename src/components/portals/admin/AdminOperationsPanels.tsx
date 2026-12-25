@@ -7,14 +7,16 @@ import {
   formatTimestamp,
   SHIPMENT_STATUSES,
 } from '../../../lib/constants';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   addShipmentPhotoUrl,
   assignShipmentResources,
   convertBookingToShipment,
   rejectBooking,
+  updateCustomerAccountStatus,
   updateShipmentStatus,
 } from '../../../lib/dataService';
-import { getFriendlyErrorMessage } from '../../../lib/firebase';
+import { auth, getFriendlyErrorMessage } from '../../../lib/firebase';
 import { FileUploader } from '../../shared/FileUploader';
 import type {
   AuditLog,
@@ -825,37 +827,334 @@ export const AdminShipmentsPanel: React.FC<ShipmentsPanelProps> = ({
   );
 };
 
-export const AdminCustomersPanel: React.FC<{ customers: CustomerProfile[]; users: UserAccount[] }> = ({
+interface AdminCustomersPanelProps {
+  actor?: UserAccount;
+  customers: CustomerProfile[];
+  users: UserAccount[];
+  bookings?: CargoBooking[];
+  shipments?: Shipment[];
+  invoices?: Invoice[];
+  payments?: Payment[];
+  auditLogs?: AuditLog[];
+  onChanged?: () => Promise<void>;
+  onNotify?: (msg: string, isErr?: boolean) => void;
+}
+
+export const AdminCustomersPanel: React.FC<AdminCustomersPanelProps> = ({
+  actor,
   customers,
   users,
+  bookings = [],
+  shipments = [],
+  invoices = [],
+  payments = [],
+  auditLogs = [],
+  onChanged,
+  onNotify,
 }) => {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended' | 'verified' | 'unverified'>('all');
+  const [selectedUid, setSelectedUid] = useState<string | null>(null);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
+
   const customerUsers = users.filter((u) => u.role === 'customer');
+  const profileByUid = new Map<string, CustomerProfile>();
+  customers.forEach((c) => {
+    const key = c.uid || c.ownerUid || c.id;
+    if (key) profileByUid.set(key, c);
+  });
+
+  const rows = customerUsers.map((u) => {
+    const prof = profileByUid.get(u.uid);
+    return {
+      user: u,
+      profile: prof,
+      customerId: prof?.customerId || `CUST-${u.uid.slice(0, 8).toUpperCase()}`,
+      name: prof?.fullName || u.displayName,
+      email: u.email,
+      phone: prof?.phone || u.phone || '',
+      country: prof?.country || '—',
+      city: prof?.city || '',
+      address: prof?.address || '',
+      emailVerified: Boolean(prof?.emailVerified),
+      marketingConsent: Boolean(prof?.marketingConsent),
+      status: u.status,
+      accountStatus: prof?.accountStatus || (u.status === 'suspended' ? 'suspended' : 'active'),
+      createdAt: prof?.createdAt || u.createdAt,
+    };
+  });
+
+  const filtered = rows.filter((r) => {
+    const q = search.trim().toLowerCase();
+    const matchesQ =
+      !q ||
+      `${r.name} ${r.email} ${r.customerId} ${r.phone} ${r.country} ${r.city}`
+        .toLowerCase()
+        .includes(q);
+    if (!matchesQ) return false;
+    if (statusFilter === 'active') return r.status === 'active';
+    if (statusFilter === 'suspended') return r.status === 'suspended';
+    if (statusFilter === 'verified') return r.emailVerified;
+    if (statusFilter === 'unverified') return !r.emailVerified;
+    return true;
+  });
+
+  const selectedRow = selectedUid ? rows.find((r) => r.user.uid === selectedUid) || null : null;
+  const selBookings = selectedRow ? bookings.filter((b) => b.customerUid === selectedRow.user.uid) : [];
+  const selShipments = selectedRow ? shipments.filter((s) => s.customerUid === selectedRow.user.uid) : [];
+  const selInvoices = selectedRow ? invoices.filter((i) => i.customerUid === selectedRow.user.uid) : [];
+  const selPayments = selectedRow ? payments.filter((p) => p.customerUid === selectedRow.user.uid) : [];
+  const selLogs = selectedRow
+    ? auditLogs.filter((l) => l.entityId === selectedRow.user.uid || l.actorUid === selectedRow.user.uid)
+    : [];
+
   return (
     <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h2 className="text-sm font-bold text-[#07111F]">Customer Portal Accounts ({customerUsers.length})</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, email, customer ID, city…"
+              className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-full text-sm shadow-sm focus:outline-none focus:border-[#D4AF37]"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-full text-xs font-semibold text-slate-700"
+          >
+            <option value="all">All Customers ({rows.length})</option>
+            <option value="active">Active</option>
+            <option value="suspended">Suspended</option>
+            <option value="verified">Email Verified</option>
+            <option value="unverified">Pending Verification</option>
+          </select>
         </div>
-        {customerUsers.length === 0 ? (
-          <div className="p-8 text-sm text-slate-600">No customer portal accounts registered yet.</div>
+        <button
+          type="button"
+          onClick={() =>
+            downloadCsv(
+              'kirenga-customers.csv',
+              filtered.map((r) => ({
+                CustomerID: r.customerId,
+                Name: r.name,
+                Email: r.email,
+                Phone: r.phone,
+                Country: r.country,
+                City: r.city,
+                EmailVerified: r.emailVerified ? 'Yes' : 'No',
+                Status: r.status,
+              }))
+            )
+          }
+          className="px-4 py-2.5 bg-white border border-slate-200 rounded-[16px] text-xs font-semibold text-[#080808] inline-flex items-center gap-1.5 hover:border-[#D4AF37] shadow-sm"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Export CSV</span>
+        </button>
+      </div>
+
+      {selectedRow && (
+        <div className="bg-white border border-[#D4AF37]/40 rounded-[24px] p-6 space-y-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+            <div>
+              <p className="text-xs font-mono text-[#650F12] font-semibold">{selectedRow.customerId}</p>
+              <h3 className="font-brand text-xl font-bold text-[#080808] mt-0.5">{selectedRow.name}</h3>
+              <p className="text-xs text-slate-600 font-mono mt-0.5">{selectedRow.email}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyUid === selectedRow.user.uid}
+                onClick={async () => {
+                  setBusyUid(selectedRow.user.uid);
+                  try {
+                    await sendPasswordResetEmail(auth, selectedRow.email);
+                    onNotify?.(`Password recovery email sent to ${selectedRow.email}.`);
+                  } catch (err) {
+                    onNotify?.(getFriendlyErrorMessage(err), true);
+                  } finally {
+                    setBusyUid(null);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-[14px] border border-slate-300 text-xs font-semibold text-[#080808] hover:border-[#D4AF37]"
+              >
+                Send Recovery Email
+              </button>
+              {actor && (
+                <button
+                  type="button"
+                  disabled={busyUid === selectedRow.user.uid}
+                  onClick={async () => {
+                    const nextStatus = selectedRow.status === 'suspended' ? 'active' : 'suspended';
+                    setBusyUid(selectedRow.user.uid);
+                    try {
+                      await updateCustomerAccountStatus(actor, selectedRow.user.uid, nextStatus);
+                      onNotify?.(
+                        `Customer account ${nextStatus === 'suspended' ? 'suspended' : 'reactivated'}. All shipment and financial records remain preserved.`
+                      );
+                      await onChanged?.();
+                    } catch (err) {
+                      onNotify?.(getFriendlyErrorMessage(err), true);
+                    } finally {
+                      setBusyUid(null);
+                    }
+                  }}
+                  className={`px-3.5 py-2 rounded-[14px] text-xs font-bold ${
+                    selectedRow.status === 'suspended'
+                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                      : 'bg-[#650F12] hover:bg-[#380808] text-white'
+                  }`}
+                >
+                  {selectedRow.status === 'suspended' ? 'Reactivate Account' : 'Suspend Account'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedUid(null)}
+                className="px-3 py-2 text-xs text-slate-500 hover:underline"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+            <div>
+              <p className="text-slate-500">Phone</p>
+              <p className="font-mono font-semibold text-[#080808] mt-0.5">{selectedRow.phone || '—'}</p>
+            </div>
+            <div>
+              <p className="text-slate-500">Location</p>
+              <p className="font-medium text-[#080808] mt-0.5">{[selectedRow.city, selectedRow.country].filter(Boolean).join(', ') || '—'}</p>
+            </div>
+            <div>
+              <p className="text-slate-500">Email Verification</p>
+              <p className="font-semibold text-[#080808] mt-0.5">{selectedRow.emailVerified ? 'Verified' : 'Pending'}</p>
+            </div>
+            <div>
+              <p className="text-slate-500">Marketing Consent</p>
+              <p className="font-medium text-[#080808] mt-0.5">{selectedRow.marketingConsent ? 'Opted in' : 'Not opted in'}</p>
+            </div>
+            <div className="col-span-2 sm:col-span-4">
+              <p className="text-slate-500">Address</p>
+              <p className="font-medium text-[#080808] mt-0.5">{selectedRow.address || '—'}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+            <div className="p-4 rounded-[18px] bg-[#F6F5F2]">
+              <h4 className="text-xs font-bold text-[#080808] mb-2">Bookings ({selBookings.length}) &amp; Shipments ({selShipments.length})</h4>
+              {selBookings.length === 0 && selShipments.length === 0 ? (
+                <p className="text-xs text-slate-500">No bookings or shipments yet.</p>
+              ) : (
+                <ul className="space-y-1.5 text-xs">
+                  {selBookings.slice(0, 5).map((b) => (
+                    <li key={b.id} className="flex justify-between gap-2">
+                      <span className="font-mono font-semibold">{b.bookingRef}</span>
+                      <span className="text-slate-600 truncate">{b.originCity} → {b.destinationCity}</span>
+                      <StatusText value={b.status} />
+                    </li>
+                  ))}
+                  {selShipments.slice(0, 5).map((s) => (
+                    <li key={s.id} className="flex justify-between gap-2">
+                      <span className="font-mono font-semibold text-[#650F12]">{s.trackingNumber}</span>
+                      <span className="text-slate-600 truncate">{formatKes(s.shippingChargeKes)}</span>
+                      <StatusText value={s.status} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="p-4 rounded-[18px] bg-[#F6F5F2]">
+              <h4 className="text-xs font-bold text-[#080808] mb-2">Invoices ({selInvoices.length}) &amp; Payments ({selPayments.length})</h4>
+              {selInvoices.length === 0 && selPayments.length === 0 ? (
+                <p className="text-xs text-slate-500">No financial records yet.</p>
+              ) : (
+                <ul className="space-y-1.5 text-xs">
+                  {selInvoices.slice(0, 5).map((i) => (
+                    <li key={i.id} className="flex justify-between gap-2">
+                      <span className="font-mono font-semibold">{i.invoiceNumber}</span>
+                      <span className="font-mono">{formatKes(i.totalKes)}</span>
+                      <StatusText value={i.status} />
+                    </li>
+                  ))}
+                  {selPayments.slice(0, 5).map((p) => (
+                    <li key={p.id} className="flex justify-between gap-2">
+                      <span className="font-mono">{p.referenceCode}</span>
+                      <span className="font-mono">{formatKes(p.amountKes)}</span>
+                      <StatusText value={p.status.replace('_', ' ')} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {selLogs.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <h4 className="text-xs font-bold text-[#080808] mb-2">Audit Activity ({selLogs.length})</h4>
+              <ul className="space-y-1 text-xs text-slate-600">
+                {selLogs.slice(0, 6).map((l) => (
+                  <li key={l.id}>
+                    <span className="font-mono text-slate-400">{formatTimestamp(l.createdAt)}</span> · {l.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="bg-white border border-slate-200/80 rounded-[22px] shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-[#080808]">Registered Customer Accounts ({filtered.length})</h2>
+        </div>
+        {filtered.length === 0 ? (
+          <div className="p-8 text-sm text-slate-600">No customer accounts match your filter.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                 <tr>
+                  <th className="px-5 py-3">Customer ID</th>
                   <th className="px-5 py-3">Name</th>
                   <th className="px-5 py-3">Email</th>
+                  <th className="px-5 py-3">Country</th>
+                  <th className="px-5 py-3">Verified</th>
                   <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3">Joined</th>
+                  <th className="px-5 py-3">Registered</th>
+                  <th className="px-5 py-3 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
-                {customerUsers.map((u) => (
-                  <tr key={u.uid}>
-                    <td className="px-5 py-3 font-medium">{u.displayName}</td>
-                    <td className="px-5 py-3 font-mono text-xs text-slate-600">{u.email}</td>
-                    <td className="px-5 py-3"><StatusText value={u.status} /></td>
-                    <td className="px-5 py-3 font-mono text-xs text-slate-500">{formatTimestamp(u.createdAt)}</td>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((r) => (
+                  <tr key={r.user.uid} className="hover:bg-slate-50/70">
+                    <td className="px-5 py-3 font-mono text-xs text-slate-500">{r.customerId}</td>
+                    <td className="px-5 py-3 font-semibold text-[#080808]">{r.name}</td>
+                    <td className="px-5 py-3 font-mono text-xs text-slate-600">{r.email}</td>
+                    <td className="px-5 py-3 text-xs">{r.country}</td>
+                    <td className="px-5 py-3 text-xs font-semibold">
+                      {r.emailVerified ? (
+                        <span className="text-emerald-700">Verified</span>
+                      ) : (
+                        <span className="text-amber-700">Pending</span>
+                      )}
+                    </td>
+                    <td className="px-5 py-3"><StatusText value={r.status} /></td>
+                    <td className="px-5 py-3 font-mono text-xs text-slate-500">{formatTimestamp(r.createdAt)}</td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUid(r.user.uid)}
+                        className="text-xs font-semibold text-[#650F12] hover:underline"
+                      >
+                        Inspect
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -863,36 +1162,6 @@ export const AdminCustomersPanel: React.FC<{ customers: CustomerProfile[]; users
           </div>
         )}
       </div>
-
-      {customers.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-[#07111F]">Customer Business Profiles ({customers.length})</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                <tr>
-                  <th className="px-5 py-3">Name</th>
-                  <th className="px-5 py-3">Company</th>
-                  <th className="px-5 py-3">Country</th>
-                  <th className="px-5 py-3">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {customers.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-5 py-3">{c.fullName}</td>
-                    <td className="px-5 py-3 text-slate-600">{c.companyName || '—'}</td>
-                    <td className="px-5 py-3">{c.country}</td>
-                    <td className="px-5 py-3"><StatusText value={c.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

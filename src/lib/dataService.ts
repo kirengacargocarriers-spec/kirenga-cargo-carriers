@@ -14,19 +14,24 @@ import {
   writeBatch,
   deleteDoc,
   arrayUnion,
+  increment,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  DEFAULT_CAMPAIGN_CATEGORIES,
   DEFAULT_DEPARTMENT_PERMISSIONS,
   DEFAULT_WEBSITE_SETTINGS,
   DEPARTMENTS,
   generateReference,
   generateTrackingNumber,
   REGIONAL_CORRIDOR_TEMPLATES,
+  STARTER_CHRISTMAS_CAMPAIGN,
 } from './constants';
 import type {
   AccountStatus,
+  AnnouncementType,
   AuditLog,
+  CampaignCategoryRecord,
   CargoBooking,
   CargoRoute,
   CustomerProfile,
@@ -51,11 +56,13 @@ import type {
   NotificationItem,
   Office,
   Payment,
+  PromotionCampaign,
   PublicTracking,
   PublicTrackingEvent,
   ReviewStatus,
   Shipment,
   ShipmentStatus,
+  SiteAnnouncement,
   StaffDepartment,
   StaffInvitation,
   StaffRecord,
@@ -254,10 +261,19 @@ export async function fetchFilesByEntity(entityType: string, entityId: string): 
 
 export async function saveUserPhotoUrl(uid: string, photoUrl: string): Promise<void> {
   try {
+    const cleanUrl = cleanStr(photoUrl, 600);
     await updateDoc(doc(db, 'users', uid), {
-      photoUrl: cleanStr(photoUrl, 600),
+      photoUrl: cleanUrl,
       updatedAt: serverTimestamp(),
     });
+    const custRef = doc(db, 'customers', uid);
+    const custSnap = await getDoc(custRef).catch(() => null);
+    if (custSnap && custSnap.exists()) {
+      await updateDoc(custRef, {
+        profilePhotoUrl: cleanUrl,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
   }
@@ -494,7 +510,7 @@ export async function submitCargoBooking(
     customerUid: input.customerUid ? cleanStr(input.customerUid, 128) : undefined,
     senderName: cleanStr(input.senderName, 120),
     senderPhone: cleanStr(input.senderPhone, 40),
-    senderEmail: cleanStr(input.senderEmail, 160),
+    senderEmail: cleanStr(input.senderEmail, 160).toLowerCase(),
     receiverName: cleanStr(input.receiverName, 120),
     receiverPhone: cleanStr(input.receiverPhone, 40),
     originCountry: cleanStr(input.originCountry, 60),
@@ -584,7 +600,7 @@ export async function convertBookingToShipment(
     customerUid: booking.customerUid,
     senderName: cleanStr(booking.senderName, 120),
     senderPhone: cleanStr(booking.senderPhone, 40),
-    senderEmail: cleanStr(booking.senderEmail, 160),
+    senderEmail: cleanStr(booking.senderEmail, 160).toLowerCase(),
     receiverName: cleanStr(booking.receiverName, 120),
     receiverPhone: cleanStr(booking.receiverPhone, 40),
     originCountry: cleanStr(booking.originCountry, 60),
@@ -959,6 +975,108 @@ export async function fetchCustomers(): Promise<CustomerProfile[]> {
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'customers');
   }
+}
+
+export async function fetchCustomerProfileByUid(uid: string): Promise<CustomerProfile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'customers', uid));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as CustomerProfile) };
+  } catch {
+    return null;
+  }
+}
+
+export async function claimGuestBooking(
+  uid: string,
+  verifiedEmail: string,
+  bookingRefInput: string,
+  trackingNumberInput: string
+): Promise<{ bookingRef: string; trackingNumber: string; linkedShipment: boolean }> {
+  const emailLower = cleanStr(verifiedEmail, 160).toLowerCase();
+  const bookingRef = cleanStr(bookingRefInput, 40).toUpperCase();
+  const trackingNumber = cleanStr(trackingNumberInput, 40).toUpperCase();
+
+  if (!emailLower || !bookingRef || !trackingNumber) {
+    throw new Error('Enter both your Booking Reference and Tracking Number to claim a booking.');
+  }
+
+  // Query strictly scoped to unclaimed records matching the caller's verified email
+  const snap = await getDocs(
+    query(
+      collection(db, 'bookings'),
+      where('senderEmail', '==', emailLower),
+      where('bookingRef', '==', bookingRef),
+      where('trackingNumber', '==', trackingNumber),
+      limit(1)
+    )
+  );
+
+  if (snap.empty) {
+    throw new Error(
+      'No unclaimed booking matched that reference, tracking number, and your verified email address.'
+    );
+  }
+
+  const bookingDoc = snap.docs[0];
+  const data = bookingDoc.data() as CargoBooking;
+  if (data.customerUid) {
+    throw new Error('This booking is already linked to a customer account.');
+  }
+
+  await updateDoc(doc(db, 'bookings', bookingDoc.id), {
+    customerUid: uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  // Also link matching unclaimed shipment if operations already converted the booking
+  let linkedShipment = false;
+  if (data.shipmentId) {
+    try {
+      const shSnap = await getDoc(doc(db, 'shipments', data.shipmentId));
+      if (shSnap.exists()) {
+        const shData = shSnap.data() as Shipment;
+        if (!shData.customerUid && (shData.senderEmail || '').toLowerCase() === emailLower) {
+          await updateDoc(doc(db, 'shipments', data.shipmentId), {
+            customerUid: uid,
+            updatedAt: serverTimestamp(),
+          });
+          linkedShipment = true;
+        }
+      }
+    } catch {
+      // Admin can link legacy shipment records without senderEmail if needed
+    }
+  }
+
+  return { bookingRef: data.bookingRef, trackingNumber: data.trackingNumber, linkedShipment };
+}
+
+export async function updateCustomerAccountStatus(
+  actor: UserAccount,
+  customerUid: string,
+  nextStatus: 'active' | 'suspended'
+): Promise<void> {
+  await updateDoc(doc(db, 'users', customerUid), {
+    status: nextStatus,
+    updatedAt: serverTimestamp(),
+  });
+  const custRef = doc(db, 'customers', customerUid);
+  const custSnap = await getDoc(custRef).catch(() => null);
+  if (custSnap && custSnap.exists()) {
+    await updateDoc(custRef, {
+      status: nextStatus,
+      accountStatus: nextStatus === 'suspended' ? 'suspended' : (custSnap.data()?.emailVerified ? 'active' : 'pending_verification'),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await logAudit(
+    actor,
+    nextStatus === 'suspended' ? 'CUSTOMER_SUSPENDED' : 'CUSTOMER_REACTIVATED',
+    'customers',
+    `${nextStatus === 'suspended' ? 'Suspended' : 'Reactivated'} customer account ${customerUid} (financial and shipment history preserved).`,
+    customerUid
+  );
 }
 
 export async function fetchTickets(customerUid?: string): Promise<SupportTicket[]> {
@@ -2804,5 +2922,413 @@ export async function updateIncidentStatus(
   });
   await logAudit(actor, 'update_incident', 'incident_report', `Updated incident status to "${status}".`, reportId);
 }
+
+// -----------------------------------------------------------------------------
+// Dynamic Promotions & Announcements Management System
+// -----------------------------------------------------------------------------
+function slugifyCategory(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80) || 'category'
+  );
+}
+
+export function isWithinScheduleWindow(
+  startDate?: string,
+  expiryDate?: string,
+  nowMs = Date.now()
+): boolean {
+  if (startDate && startDate.trim()) {
+    const start = new Date(startDate).getTime();
+    if (!Number.isNaN(start) && nowMs < start) return false;
+  }
+  if (expiryDate && expiryDate.trim()) {
+    const end = new Date(expiryDate).getTime();
+    // If date-only YYYY-MM-DD, treat expiry as end of day local time
+    const adjustedEnd =
+      /^\d{4}-\d{2}-\d{2}$/.test(expiryDate.trim()) && !Number.isNaN(end)
+        ? end + 24 * 60 * 60 * 1000 - 1
+        : end;
+    if (!Number.isNaN(adjustedEnd) && nowMs > adjustedEnd) return false;
+  }
+  return true;
+}
+
+export function computeEffectiveCampaignStatus(campaign: PromotionCampaign): PromotionCampaign['status'] {
+  if (!campaign.enabled || campaign.status === 'disabled') return 'disabled';
+  if (campaign.status === 'draft') return 'draft';
+  const nowMs = Date.now();
+  if (campaign.expiryDate && campaign.expiryDate.trim()) {
+    const end = new Date(campaign.expiryDate).getTime();
+    const adjustedEnd =
+      /^\d{4}-\d{2}-\d{2}$/.test(campaign.expiryDate.trim()) && !Number.isNaN(end)
+        ? end + 24 * 60 * 60 * 1000 - 1
+        : end;
+    if (!Number.isNaN(adjustedEnd) && nowMs > adjustedEnd) return 'expired';
+  }
+  if (campaign.startDate && campaign.startDate.trim()) {
+    const start = new Date(campaign.startDate).getTime();
+    if (!Number.isNaN(start) && nowMs < start) return 'scheduled';
+  }
+  return campaign.status;
+}
+
+export async function fetchCampaignsAdmin(): Promise<PromotionCampaign[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'campaigns'), orderBy('priority', 'desc'), limit(200))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'campaigns');
+  }
+}
+
+export async function fetchActivePublicCampaigns(isAuthenticated: boolean): Promise<PromotionCampaign[]> {
+  const results: PromotionCampaign[] = [];
+  try {
+    const publicSnap = await getDocs(
+      query(
+        collection(db, 'campaigns'),
+        where('status', '==', 'published'),
+        where('enabled', '==', true),
+        where('audience', '==', 'public'),
+        limit(50)
+      )
+    );
+    for (const d of publicSnap.docs) {
+      results.push({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) });
+    }
+  } catch (err) {
+    console.warn('Public campaigns query skipped:', err);
+  }
+  if (isAuthenticated) {
+    try {
+      const custSnap = await getDocs(
+        query(
+          collection(db, 'campaigns'),
+          where('status', '==', 'published'),
+          where('enabled', '==', true),
+          where('audience', '==', 'customers_only'),
+          limit(50)
+        )
+      );
+      for (const d of custSnap.docs) {
+        results.push({ id: d.id, ...(d.data() as Omit<PromotionCampaign, 'id'>) });
+      }
+    } catch (err) {
+      console.warn('Customer-only campaigns query skipped:', err);
+    }
+  }
+  const nowMs = Date.now();
+  return results
+    .filter((c) => isWithinScheduleWindow(c.startDate, c.expiryDate, nowMs))
+    .sort((a, b) => {
+      if ((b.priority || 0) !== (a.priority || 0)) return (b.priority || 0) - (a.priority || 0);
+      const aTime = a.updatedAt?.toMillis?.() || 0;
+      const bTime = b.updatedAt?.toMillis?.() || 0;
+      return bTime - aTime;
+    });
+}
+
+export async function saveCampaign(
+  actor: UserAccount,
+  input: Partial<PromotionCampaign>,
+  existingId?: string
+): Promise<string> {
+  const refDoc = existingId ? doc(db, 'campaigns', existingId) : doc(collection(db, 'campaigns'));
+  const safeImages = Array.isArray(input.imageUrls)
+    ? input.imageUrls
+        .map((u) => cleanStr(u, 600))
+        .filter((u) => u.startsWith('https://') || u.startsWith('http://') || u.startsWith('/src/assets/'))
+        .slice(0, 10)
+    : [];
+  const safePlacements =
+    Array.isArray(input.placements) && input.placements.length > 0
+      ? input.placements.slice(0, 5)
+      : (['poster'] as PromotionCampaign['placements']);
+  const nextStatus = input.status || 'draft';
+  const nextEnabled = nextStatus === 'disabled' ? false : Boolean(input.enabled ?? true);
+
+  const payload = omitEmpty<PromotionCampaign>({
+    title: cleanStr(input.title, 160),
+    message: cleanStr(input.message, 1500),
+    category: cleanStr(input.category || 'General Notices', 80),
+    imageUrls: safeImages,
+    ctaLabel: input.ctaLabel ? cleanStr(input.ctaLabel, 60) : undefined,
+    ctaTarget: input.ctaTarget ? cleanStr(input.ctaTarget, 300) : undefined,
+    placements: safePlacements,
+    audience: input.audience === 'customers_only' ? 'customers_only' : 'public',
+    themeAccent: input.themeAccent || 'navy_gold',
+    priority: Math.max(0, Math.min(1000, Math.round(cleanNum(input.priority, 10)))),
+    status: nextStatus,
+    enabled: nextEnabled,
+    startDate: input.startDate ? cleanStr(input.startDate, 40) : undefined,
+    expiryDate: input.expiryDate ? cleanStr(input.expiryDate, 40) : undefined,
+    impressions: existingId ? Math.max(0, Math.round(cleanNum(input.impressions, 0))) : 0,
+    posterViews: existingId ? Math.max(0, Math.round(cleanNum(input.posterViews, 0))) : 0,
+    buttonClicks: existingId ? Math.max(0, Math.round(cleanNum(input.buttonClicks, 0))) : 0,
+    createdByUid: input.createdByUid || actor.uid,
+    createdByEmail: input.createdByEmail || cleanStr(actor.email, 160),
+    isStarterTemplate: Boolean(input.isStarterTemplate),
+    updatedAt: serverTimestamp(),
+  } as PromotionCampaign);
+
+  try {
+    if (existingId) {
+      await updateDoc(refDoc, payload);
+      await logAudit(
+        actor,
+        'update_campaign',
+        'campaign',
+        `Updated campaign "${payload.title}" (status=${payload.status}, enabled=${String(payload.enabled)}).`,
+        refDoc.id
+      );
+    } else {
+      await setDoc(refDoc, { ...payload, createdAt: serverTimestamp() });
+      await logAudit(
+        actor,
+        'create_campaign',
+        'campaign',
+        `Created campaign "${payload.title}" (${payload.category}, status=${payload.status}).`,
+        refDoc.id
+      );
+    }
+    return refDoc.id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `campaigns/${refDoc.id}`);
+  }
+}
+
+export async function toggleCampaignEnabled(
+  actor: UserAccount,
+  campaign: PromotionCampaign,
+  enabled: boolean
+): Promise<void> {
+  if (!campaign.id) return;
+  try {
+    const nextStatus = enabled ? (campaign.status === 'disabled' ? 'published' : campaign.status) : 'disabled';
+    await updateDoc(doc(db, 'campaigns', campaign.id), {
+      enabled,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      enabled ? 'enable_campaign' : 'disable_campaign',
+      'campaign',
+      `${enabled ? 'Enabled' : 'Disabled'} campaign "${campaign.title}".`,
+      campaign.id
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `campaigns/${campaign.id}`);
+  }
+}
+
+export async function deleteCampaign(actor: UserAccount, campaign: PromotionCampaign): Promise<void> {
+  if (!campaign.id) return;
+  try {
+    await deleteDoc(doc(db, 'campaigns', campaign.id));
+    await logAudit(actor, 'delete_campaign', 'campaign', `Deleted campaign "${campaign.title}".`, campaign.id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `campaigns/${campaign.id}`);
+  }
+}
+
+export async function seedStarterChristmasCampaign(actor: UserAccount): Promise<string> {
+  return saveCampaign(actor, { ...STARTER_CHRISTMAS_CAMPAIGN });
+}
+
+export async function incrementCampaignMetric(
+  campaignId: string,
+  metric: 'impressions' | 'posterViews' | 'buttonClicks'
+): Promise<void> {
+  if (!campaignId) return;
+  try {
+    await updateDoc(doc(db, 'campaigns', campaignId), {
+      [metric]: increment(1),
+    });
+  } catch {
+    // Non-blocking: never disrupt visitor UX if metrics increment is blocked
+  }
+}
+
+// Campaign Categories
+export async function fetchCampaignCategories(includeInactive = false): Promise<CampaignCategoryRecord[]> {
+  try {
+    const q = includeInactive
+      ? query(collection(db, 'campaign_categories'), orderBy('name', 'asc'), limit(100))
+      : query(collection(db, 'campaign_categories'), where('active', '==', true), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CampaignCategoryRecord, 'id'>) }));
+  } catch (err) {
+    console.warn('Campaign categories fetch warning:', err);
+    return [];
+  }
+}
+
+export async function seedDefaultCampaignCategories(actor: UserAccount): Promise<number> {
+  const existing = await fetchCampaignCategories(true);
+  const existingSlugs = new Set(existing.map((c) => c.slug));
+  let added = 0;
+  for (const cat of DEFAULT_CAMPAIGN_CATEGORIES) {
+    if (existingSlugs.has(cat.slug)) continue;
+    const refDoc = doc(db, 'campaign_categories', cat.slug);
+    await setDoc(refDoc, {
+      name: cat.name,
+      slug: cat.slug,
+      description: cat.description,
+      isDefault: true,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    added++;
+  }
+  if (added > 0) {
+    await logAudit(actor, 'seed_campaign_categories', 'campaign_category', `Initialized ${added} default campaign categories.`);
+  }
+  return added;
+}
+
+export async function saveCampaignCategory(
+  actor: UserAccount,
+  input: { name: string; description?: string; active: boolean; isDefault?: boolean },
+  existingId?: string
+): Promise<string> {
+  const slug = slugifyCategory(input.name);
+  const refDoc = existingId ? doc(db, 'campaign_categories', existingId) : doc(db, 'campaign_categories', slug);
+  try {
+    const payload = omitEmpty<CampaignCategoryRecord>({
+      name: cleanStr(input.name, 80),
+      slug,
+      description: input.description ? cleanStr(input.description, 240) : undefined,
+      isDefault: Boolean(input.isDefault),
+      active: Boolean(input.active),
+      updatedAt: serverTimestamp(),
+    } as CampaignCategoryRecord);
+    if (existingId) {
+      await updateDoc(refDoc, payload);
+      await logAudit(actor, 'update_campaign_category', 'campaign_category', `Updated category "${payload.name}".`, refDoc.id);
+    } else {
+      await setDoc(refDoc, { ...payload, createdAt: serverTimestamp() });
+      await logAudit(actor, 'create_campaign_category', 'campaign_category', `Created category "${payload.name}".`, refDoc.id);
+    }
+    return refDoc.id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `campaign_categories/${refDoc.id}`);
+  }
+}
+
+export async function deleteCampaignCategory(actor: UserAccount, category: CampaignCategoryRecord): Promise<void> {
+  if (!category.id) return;
+  try {
+    await deleteDoc(doc(db, 'campaign_categories', category.id));
+    await logAudit(actor, 'delete_campaign_category', 'campaign_category', `Deleted category "${category.name}".`, category.id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `campaign_categories/${category.id}`);
+  }
+}
+
+// Independent Site Announcements
+export async function fetchAnnouncementsAdmin(): Promise<SiteAnnouncement[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'announcements'), orderBy('priority', 'desc'), limit(200))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SiteAnnouncement, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'announcements');
+  }
+}
+
+export async function fetchActiveAnnouncements(isAuthenticated: boolean): Promise<SiteAnnouncement[]> {
+  const results: SiteAnnouncement[] = [];
+  try {
+    const publicSnap = await getDocs(
+      query(
+        collection(db, 'announcements'),
+        where('enabled', '==', true),
+        where('audience', '==', 'public'),
+        limit(50)
+      )
+    );
+    for (const d of publicSnap.docs) {
+      results.push({ id: d.id, ...(d.data() as Omit<SiteAnnouncement, 'id'>) });
+    }
+  } catch (err) {
+    console.warn('Public announcements query skipped:', err);
+  }
+  if (isAuthenticated) {
+    try {
+      const custSnap = await getDocs(
+        query(
+          collection(db, 'announcements'),
+          where('enabled', '==', true),
+          where('audience', '==', 'customers_only'),
+          limit(50)
+        )
+      );
+      for (const d of custSnap.docs) {
+        results.push({ id: d.id, ...(d.data() as Omit<SiteAnnouncement, 'id'>) });
+      }
+    } catch (err) {
+      console.warn('Customer announcements query skipped:', err);
+    }
+  }
+  const nowMs = Date.now();
+  return results
+    .filter((a) => isWithinScheduleWindow(a.startDate, a.expiryDate, nowMs))
+    .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+}
+
+export async function saveAnnouncement(
+  actor: UserAccount,
+  input: Partial<SiteAnnouncement>,
+  existingId?: string
+): Promise<string> {
+  const refDoc = existingId ? doc(db, 'announcements', existingId) : doc(collection(db, 'announcements'));
+  try {
+    const payload = omitEmpty<SiteAnnouncement>({
+      title: cleanStr(input.title, 160),
+      message: cleanStr(input.message, 1200),
+      type: (input.type || 'Customer Notice') as AnnouncementType,
+      audience: input.audience === 'customers_only' ? 'customers_only' : 'public',
+      priority: Math.max(0, Math.min(1000, Math.round(cleanNum(input.priority, 10)))),
+      enabled: Boolean(input.enabled ?? true),
+      startDate: input.startDate ? cleanStr(input.startDate, 40) : undefined,
+      expiryDate: input.expiryDate ? cleanStr(input.expiryDate, 40) : undefined,
+      ctaLabel: input.ctaLabel ? cleanStr(input.ctaLabel, 60) : undefined,
+      ctaTarget: input.ctaTarget ? cleanStr(input.ctaTarget, 300) : undefined,
+      createdByUid: input.createdByUid || actor.uid,
+      updatedAt: serverTimestamp(),
+    } as SiteAnnouncement);
+    if (existingId) {
+      await updateDoc(refDoc, payload);
+      await logAudit(actor, 'update_announcement', 'announcement', `Updated announcement "${payload.title}".`, refDoc.id);
+    } else {
+      await setDoc(refDoc, { ...payload, createdAt: serverTimestamp() });
+      await logAudit(actor, 'create_announcement', 'announcement', `Created announcement "${payload.title}" (${payload.type}).`, refDoc.id);
+    }
+    return refDoc.id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `announcements/${refDoc.id}`);
+  }
+}
+
+export async function deleteAnnouncement(actor: UserAccount, announcement: SiteAnnouncement): Promise<void> {
+  if (!announcement.id) return;
+  try {
+    await deleteDoc(doc(db, 'announcements', announcement.id));
+    await logAudit(actor, 'delete_announcement', 'announcement', `Deleted announcement "${announcement.title}".`, announcement.id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `announcements/${announcement.id}`);
+  }
+}
+
 
 

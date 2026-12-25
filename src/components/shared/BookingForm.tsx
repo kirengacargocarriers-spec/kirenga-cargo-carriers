@@ -14,6 +14,7 @@ interface BookingFormProps {
   defaultSenderPhone?: string;
   routes?: CargoRoute[];
   onSubmitted?: (result: { bookingRef: string; trackingNumber: string }) => void;
+  onCreateAccount?: (email?: string) => void;
   compact?: boolean;
 }
 
@@ -24,6 +25,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
   defaultSenderPhone = '',
   routes = [],
   onSubmitted,
+  onCreateAccount,
   compact = false,
 }) => {
   const [senderName, setSenderName] = useState(defaultSenderName);
@@ -145,11 +147,25 @@ export const BookingForm: React.FC<BookingFormProps> = ({
                 </dd>
               </div>
             </dl>
+            {!customerUid && onCreateAccount && (
+              <div className="mb-6 p-4 rounded-[18px] bg-gradient-to-r from-[#080808] to-[#380808] border border-[#D4AF37]/40 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs sm:text-sm text-[#F4D58A] font-medium">
+                  Create your customer account to manage your bookings and track your cargo.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onCreateAccount(senderEmail.trim().toLowerCase())}
+                  className="px-4 py-2 rounded-[14px] bg-[#D4AF37] hover:bg-[#F4D58A] text-[#080808] text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  Create Account
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-4 py-2 text-sm font-semibold text-[#07111F] border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
+                className="px-4 py-2 text-sm font-semibold text-[#07111F] border border-slate-300 rounded-[14px] hover:bg-slate-50 transition-colors"
               >
                 Print confirmation
               </button>
@@ -164,13 +180,13 @@ export const BookingForm: React.FC<BookingFormProps> = ({
                   setDeliveryAddress('');
                   setDocMeta(null);
                 }}
-                className="px-4 py-2 text-sm font-semibold text-white bg-[#07111F] rounded-md hover:bg-[#0F213D] transition-colors"
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#07111F] rounded-[14px] hover:bg-[#0F213D] transition-colors"
               >
                 Book another shipment
               </button>
             </div>
           </div>
-          <div className="p-4 border border-slate-200 rounded-lg bg-[#F8FAFC] flex flex-col items-center shrink-0">
+          <div className="p-4 border border-slate-200 rounded-[18px] bg-[#F8FAFC] flex flex-col items-center shrink-0">
             <QRCodeSVG value={result.trackingNumber} size={136} level="M" includeMargin={false} />
             <span className="mt-2.5 text-xs font-mono text-slate-600">{result.trackingNumber}</span>
           </div>

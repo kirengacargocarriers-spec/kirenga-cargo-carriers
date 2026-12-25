@@ -22,6 +22,8 @@ import type {
   CargoRoute,
   DestinationPoint,
   Office,
+  PromotionCampaign,
+  SiteAnnouncement,
   Testimonial,
   UserAccount,
   Vehicle,
@@ -34,6 +36,13 @@ import { MediaFallback } from '../shared/MediaFallback';
 import { StatusText } from '../shared/StatusText';
 import { TrackingLookup } from '../shared/TrackingLookup';
 import { COUNTRY_SEO_PAGES, type SeoPublicPageId } from '../../lib/seo';
+import {
+  AnnouncementBar,
+  HomepageHeroBanner,
+  HomepagePosterSection,
+  PromotionalPopup,
+  ServicePagePromotions,
+} from './PromotionDisplays';
 import { ReviewsAndNewsletter } from './ReviewsAndNewsletter';
 
 export type PublicPage = SeoPublicPageId;
@@ -42,6 +51,7 @@ interface PublicWebsiteProps {
   page: PublicPage;
   onNavigate: (page: PublicPage) => void;
   onOpenLogin: () => void;
+  onOpenRegister: (prefillEmail?: string) => void;
   onOpenWorkspace: () => void;
   account: UserAccount | null;
   settings: WebsiteSettings;
@@ -50,6 +60,8 @@ interface PublicWebsiteProps {
   destinations?: DestinationPoint[];
   vehicles: Vehicle[];
   testimonials: Testimonial[];
+  campaigns?: PromotionCampaign[];
+  announcements?: SiteAnnouncement[];
 }
 
 const FAQS = [
@@ -96,6 +108,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   page,
   onNavigate,
   onOpenLogin,
+  onOpenRegister,
   onOpenWorkspace,
   account,
   settings,
@@ -104,6 +117,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   destinations = [],
   vehicles,
   testimonials,
+  campaigns = [],
+  announcements = [],
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [heroTrackInput, setHeroTrackInput] = useState('');
@@ -203,6 +218,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            {!account && (
+              <button
+                type="button"
+                onClick={() => onOpenRegister()}
+                className="hidden sm:inline-flex px-4 py-2 text-xs font-semibold bg-[#380808] hover:bg-[#650F12] border border-[#D4AF37]/40 text-[#F4D58A] rounded-full transition-colors whitespace-nowrap shrink-0"
+              >
+                Create Account
+              </button>
+            )}
             <button
               type="button"
               onClick={account ? onOpenWorkspace : onOpenLogin}
@@ -244,11 +268,44 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 {item.label}
               </button>
             ))}
+            {!account && (
+              <div className="pt-2 mt-2 border-t border-[#D4AF37]/20 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenRegister();
+                  }}
+                  className="flex-1 py-2.5 rounded-[16px] bg-gradient-to-r from-[#D4AF37] to-[#F4D58A] text-[#080808] text-sm font-bold"
+                >
+                  Create Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenLogin();
+                  }}
+                  className="flex-1 py-2.5 rounded-[16px] border border-[#D4AF37]/50 text-[#F4D58A] text-sm font-semibold"
+                >
+                  Sign In
+                </button>
+              </div>
+            )}
           </nav>
         )}
       </header>
 
+      <AnnouncementBar
+        campaigns={campaigns}
+        announcements={announcements}
+        onNavigate={go}
+      />
+
       <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
+        {['book', 'track', 'services', 'fleet', 'destinations'].includes(page) && (
+          <ServicePagePromotions campaigns={campaigns} onNavigate={go} />
+        )}
         {page === 'home' && (
           <>
             {/* Hero Section */}
@@ -340,6 +397,10 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </form>
               </div>
             </section>
+
+            {/* Dynamic Promotional Hero Banner & Poster Showcase */}
+            <HomepageHeroBanner campaigns={campaigns} onNavigate={go} />
+            <HomepagePosterSection campaigns={campaigns} onNavigate={go} />
 
             {/* Core Services (Asymmetric Bento Grid) */}
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20">
@@ -522,7 +583,12 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   Submit consignment details directly to operations and receive your booking reference and QR tracking number immediately.
                 </p>
               </div>
-              <BookingForm routes={routes} compact />
+              <BookingForm
+                customerUid={account?.uid}
+                routes={routes}
+                onCreateAccount={(prefillEmail) => onOpenRegister(prefillEmail)}
+                compact
+              />
             </section>
 
             {/* Approved Testimonials (strictly database-verified only) */}
@@ -1050,6 +1116,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               defaultSenderEmail={account?.email || ''}
               defaultSenderPhone={account?.phone || ''}
               routes={routes}
+              onCreateAccount={(prefillEmail) => onOpenRegister(prefillEmail)}
             />
           </section>
         )}
@@ -1220,6 +1287,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           </div>
         </div>
       </footer>
+
+      <PromotionalPopup campaigns={campaigns} onNavigate={go} />
     </div>
   );
 };

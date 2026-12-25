@@ -14,6 +14,7 @@ import {
   Mail,
   Map,
   MapPin,
+  Megaphone,
   MessageSquareQuote,
   Newspaper,
   Package,
@@ -28,8 +29,11 @@ import {
 import {
   fetchAllCustomerReviews,
   fetchAllTestimonials,
+  fetchAnnouncementsAdmin,
   fetchAuditLogs,
   fetchBookingsForAdmin,
+  fetchCampaignCategories,
+  fetchCampaignsAdmin,
   fetchCustomers,
   fetchDepartments,
   fetchDestinations,
@@ -57,6 +61,7 @@ import {
 import { getFriendlyErrorMessage } from '../../lib/firebase';
 import type {
   AuditLog,
+  CampaignCategoryRecord,
   CargoBooking,
   CargoRoute,
   CustomerProfile,
@@ -75,7 +80,9 @@ import type {
   NotificationItem,
   Office,
   Payment,
+  PromotionCampaign,
   Shipment,
+  SiteAnnouncement,
   StaffInvitation,
   StaffRecord,
   SupportTicket,
@@ -116,6 +123,7 @@ import {
   AdminFleetPanel,
 } from './admin/AdminFleetAndFinancePanels';
 import { AdminNetworkPanel } from './admin/AdminNetworkPanel';
+import { AdminPromotionsPanel } from './admin/AdminPromotionsPanel';
 import {
   AdminBookingsPanel,
   AdminCustomersPanel,
@@ -153,6 +161,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'finance', label: 'Finance Control', icon: CreditCard, group: 'Finance' },
   { id: 'invoices', label: 'Invoices & Payments', icon: FileSpreadsheet, group: 'Finance' },
   { id: 'support', label: 'Customer Support', icon: LifeBuoy, group: 'Communications' },
+  { id: 'promotions', label: 'Promotions & Campaigns', icon: Megaphone, group: 'Communications' },
   { id: 'reviews', label: 'Customer Reviews', icon: MessageSquareQuote, group: 'Communications' },
   { id: 'newsletter', label: 'Newsletter & Subscribers', icon: Newspaper, group: 'Communications' },
   { id: 'gmail', label: 'Email Management', icon: Mail, group: 'Communications' },
@@ -209,6 +218,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [staffInvitations, setStaffInvitations] = useState<StaffInvitation[]>([]);
   const [departments, setDepartments] = useState<DepartmentRecord[]>([]);
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
+  const [promoCampaigns, setPromoCampaigns] = useState<PromotionCampaign[]>([]);
+  const [promoCategories, setPromoCategories] = useState<CampaignCategoryRecord[]>([]);
+  const [promoAnnouncements, setPromoAnnouncements] = useState<SiteAnnouncement[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationSettings>({
     mpesaEnabled: false,
     mpesaEnvironment: 'sandbox',
@@ -230,7 +242,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       const [
         bk, sh, vh, dr, rt, off, dest, inv, pay, exp, cust, usr, invt, tkt, logs, notif, tst, intg, rev, subs, camp, dlogs,
-        stf, dprof, sinv, depts, incs,
+        stf, dprof, sinv, depts, incs, pCamps, pCats, pAnns,
       ] = await Promise.all([
         fetchBookingsForAdmin(),
         fetchShipmentsForAdmin(),
@@ -259,6 +271,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         fetchStaffInvitations(),
         fetchDepartments(),
         fetchIncidentReports(),
+        fetchCampaignsAdmin().catch(() => []),
+        fetchCampaignCategories(true).catch(() => []),
+        fetchAnnouncementsAdmin().catch(() => []),
       ]);
       setBookings(bk);
       setShipments(sh);
@@ -287,6 +302,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setStaffInvitations(sinv);
       setDepartments(depts);
       setIncidents(incs);
+      setPromoCampaigns(pCamps);
+      setPromoCategories(pCats);
+      setPromoAnnouncements(pAnns);
     } catch (err) {
       setError(getFriendlyErrorMessage(err));
     } finally {
@@ -476,7 +494,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               auditLogs={auditLogs}
             />
           )}
-          {tab === 'customers' && <AdminCustomersPanel customers={customers} users={users} />}
+          {tab === 'customers' && (
+            <AdminCustomersPanel
+              actor={account}
+              customers={customers}
+              users={users}
+              bookings={bookings}
+              shipments={shipments}
+              invoices={invoices}
+              payments={payments}
+              auditLogs={auditLogs}
+              onChanged={loadAll}
+              onNotify={notify}
+            />
+          )}
           {tab === 'staff' && (
             <div className="space-y-8">
               <AdminStaffDirectoryPanel
@@ -522,6 +553,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   body: `Hello ${ticket.customerName},\n\nThank you for contacting ${settings.companyName} regarding "${ticket.subject}" (Ticket ${ticket.ticketNumber}).\n\n`,
                 })
               }
+            />
+          )}
+          {tab === 'promotions' && (
+            <AdminPromotionsPanel
+              account={account}
+              campaigns={promoCampaigns}
+              categories={promoCategories}
+              announcements={promoAnnouncements}
+              auditLogs={auditLogs}
+              onRefresh={async () => {
+                await loadAll();
+                await onRefreshPublic();
+              }}
+              onNotice={(type, msg) => notify(msg, type === 'err')}
             />
           )}
           {tab === 'reviews' && (

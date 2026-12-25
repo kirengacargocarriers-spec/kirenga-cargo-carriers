@@ -1,14 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
   GoogleAuthProvider,
   linkWithPopup,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -26,7 +31,21 @@ import {
 } from 'firebase/firestore';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/constants';
 import { auth, db, getFriendlyErrorMessage, googleProvider } from '../lib/firebase';
-import type { UserAccount } from '../types';
+import type { CustomerNotificationPreferences, OperatingCountry, UserAccount } from '../types';
+
+export interface CustomerRegistrationInput {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  country: OperatingCountry;
+  city: string;
+  address: string;
+  password: string;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
+  marketingConsent: boolean;
+}
 
 interface AuthContextValue {
   firebaseUser: User | null;
@@ -38,6 +57,8 @@ interface AuthContextValue {
   clearError: () => void;
   loginWithGoogle: () => Promise<UserAccount | null>;
   loginWithEmail: (email: string, password: string) => Promise<UserAccount | null>;
+  registerCustomer: (input: CustomerRegistrationInput) => Promise<UserAccount>;
+  changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   connectGmail: () => Promise<string>;
   clearGmailToken: () => void;
   requestPasswordReset: (email: string) => Promise<void>;
@@ -58,6 +79,25 @@ async function resolveProtectedAccount(user: User): Promise<UserAccount | null> 
     updateDoc(userRef, { lastLoginAt: serverTimestamp(), updatedAt: serverTimestamp() }).catch(
       () => undefined
     );
+    // If verified customer has a customers/{uid} record in pending_verification, sync it to active
+    if (existing.role === 'customer' && user.emailVerified && existing.status === 'active') {
+      const custRef = doc(db, 'customers', user.uid);
+      getDoc(custRef)
+        .then((cSnap) => {
+          if (cSnap.exists()) {
+            const cData = cSnap.data();
+            if (cData.status === 'active' && (cData.emailVerified !== true || cData.accountStatus === 'pending_verification')) {
+              return updateDoc(custRef, {
+                emailVerified: true,
+                accountStatus: 'active',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
     return existing;
   }
 
@@ -269,6 +309,131 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const registerCustomer = useCallback(async (input: CustomerRegistrationInput): Promise<UserAccount> => {
+    setError(null);
+    const valRes = await fetch('/api/customer/validate-registration', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        firstName: input.firstName,
+        lastName: input.lastName,
+        email: input.email,
+        phone: input.phone,
+        country: input.country,
+        city: input.city,
+        address: input.address,
+        termsAccepted: input.termsAccepted,
+        privacyAccepted: input.privacyAccepted,
+        marketingConsent: input.marketingConsent,
+      }),
+    });
+    const valData = (await valRes.json().catch(() => ({}))) as {
+      error?: string;
+      normalized?: {
+        firstName: string;
+        lastName: string;
+        fullName: string;
+        email: string;
+        phone: string;
+        country: OperatingCountry;
+        city: string;
+        address: string;
+        termsAccepted: boolean;
+        privacyAccepted: boolean;
+        marketingConsent: boolean;
+      };
+    };
+    if (!valRes.ok || !valData.normalized) {
+      const msg = valData.error || 'Please check your registration details and try again.';
+      setError(msg);
+      throw new Error(msg);
+    }
+
+    const norm = valData.normalized;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, norm.email, input.password);
+      await updateProfile(cred.user, { displayName: norm.fullName }).catch(() => undefined);
+      // Force fresh token claim so Firestore rules recognize the new UID/email immediately
+      await cred.user.getIdToken(true);
+
+      const userRef = doc(db, 'users', cred.user.uid);
+      const customerRef = doc(db, 'customers', cred.user.uid);
+      const customerId = `CUST-${cred.user.uid.slice(0, 8).toUpperCase()}`;
+
+      // Protected customer role ONLY — never accepts role input from the client form.
+      const newUserAccount: UserAccount = {
+        uid: cred.user.uid,
+        email: norm.email,
+        displayName: norm.fullName,
+        phone: norm.phone,
+        role: 'customer',
+        department: 'none',
+        status: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const batch = writeBatch(db);
+      batch.set(userRef, newUserAccount);
+      batch.set(customerRef, {
+        uid: cred.user.uid,
+        customerId,
+        ownerUid: cred.user.uid,
+        firstName: norm.firstName,
+        lastName: norm.lastName,
+        fullName: norm.fullName,
+        email: norm.email,
+        phone: norm.phone,
+        country: norm.country,
+        city: norm.city,
+        address: norm.address,
+        status: 'active',
+        accountStatus: 'pending_verification',
+        emailVerified: false,
+        notificationPreferences: {
+          emailUpdates: true,
+          shipmentAlerts: true,
+          invoiceAlerts: true,
+          marketing: norm.marketingConsent,
+        },
+        marketingConsent: norm.marketingConsent,
+        termsAccepted: true,
+        privacyAccepted: true,
+        consentTimestamp: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      // Send Firebase email verification
+      await sendEmailVerification(cred.user).catch((mailErr) => {
+        console.warn('Email verification dispatch warning:', mailErr);
+      });
+
+      setFirebaseUser(cred.user);
+      const savedSnap = await getDoc(userRef);
+      const resolved = savedSnap.exists()
+        ? { id: savedSnap.id, ...(savedSnap.data() as UserAccount) }
+        : newUserAccount;
+      setAccount(resolved);
+      return resolved;
+    } catch (err) {
+      const msg = getFriendlyErrorMessage(err);
+      setError(msg);
+      throw err;
+    }
+  }, []);
+
+  const changeOwnPassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('You must be signed in with an email/password account to change your password.');
+    }
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+  }, []);
+
   const requestPasswordReset = useCallback(async (email: string) => {
     setError(null);
     try {
@@ -316,6 +481,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clearError: () => setError(null),
         loginWithGoogle,
         loginWithEmail,
+        registerCustomer,
+        changeOwnPassword,
         connectGmail,
         clearGmailToken,
         requestPasswordReset,
@@ -337,12 +504,69 @@ export function useAuth(): AuthContextValue {
 
 export async function updateOwnProfile(
   uid: string,
-  updates: { displayName: string; phone?: string; companyName?: string }
+  updates: {
+    displayName: string;
+    firstName?: string;
+    lastName?: string;
+    phone?: string;
+    companyName?: string;
+    country?: OperatingCountry;
+    city?: string;
+    address?: string;
+    notificationPreferences?: CustomerNotificationPreferences;
+    marketingConsent?: boolean;
+  }
 ): Promise<void> {
+  const displayName = updates.displayName.trim().slice(0, 120);
+  const phone = (updates.phone || '').trim().slice(0, 40);
+  const companyName = (updates.companyName || '').trim().slice(0, 120);
+
   await updateDoc(doc(db, 'users', uid), {
-    displayName: updates.displayName.trim().slice(0, 120),
-    phone: (updates.phone || '').trim().slice(0, 40),
-    companyName: (updates.companyName || '').trim().slice(0, 120),
+    displayName,
+    phone,
+    companyName,
     updatedAt: serverTimestamp(),
   });
+
+  const custRef = doc(db, 'customers', uid);
+  const cSnap = await getDoc(custRef).catch(() => null);
+  if (cSnap && cSnap.exists()) {
+    const patch: Record<string, unknown> = {
+      fullName: displayName,
+      phone,
+      companyName,
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.firstName !== undefined) patch.firstName = updates.firstName.trim().slice(0, 80);
+    if (updates.lastName !== undefined) patch.lastName = updates.lastName.trim().slice(0, 80);
+    if (updates.country) patch.country = updates.country;
+    if (updates.city !== undefined) patch.city = updates.city.trim().slice(0, 80);
+    if (updates.address !== undefined) patch.address = updates.address.trim().slice(0, 240);
+    if (updates.notificationPreferences) patch.notificationPreferences = updates.notificationPreferences;
+    if (typeof updates.marketingConsent === 'boolean') patch.marketingConsent = updates.marketingConsent;
+    await updateDoc(custRef, patch);
+  } else if (auth.currentUser?.email) {
+    // Backfill customer profile doc if the customer originally signed in via Google SSO
+    await setDoc(custRef, {
+      uid,
+      customerId: `CUST-${uid.slice(0, 8).toUpperCase()}`,
+      ownerUid: uid,
+      firstName: (updates.firstName || displayName.split(/\s+/)[0] || displayName).slice(0, 80),
+      lastName: (updates.lastName || displayName.split(/\s+/).slice(1).join(' ') || '').slice(0, 80),
+      fullName: displayName,
+      companyName,
+      email: auth.currentUser.email.toLowerCase(),
+      phone,
+      country: updates.country || 'Kenya',
+      city: (updates.city || '').trim().slice(0, 80),
+      address: (updates.address || '').trim().slice(0, 240),
+      status: 'active',
+      accountStatus: auth.currentUser.emailVerified ? 'active' : 'pending_verification',
+      emailVerified: Boolean(auth.currentUser.emailVerified),
+      ...(updates.notificationPreferences ? { notificationPreferences: updates.notificationPreferences } : {}),
+      ...(typeof updates.marketingConsent === 'boolean' ? { marketingConsent: updates.marketingConsent } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 }

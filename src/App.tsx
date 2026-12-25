@@ -3,12 +3,15 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminPortal } from './components/portals/AdminPortal';
 import { CustomerPortal } from './components/portals/CustomerPortal';
 import { StaffPortal } from './components/portals/StaffPortal';
+import { CustomerRegisterPage } from './components/public/CustomerRegisterPage';
 import { EmployeeRegistrationPage } from './components/public/EmployeeRegistrationPage';
 import { PublicWebsite, type PublicPage } from './components/public/PublicWebsite';
 import { UnifiedLoginPage } from './components/public/UnifiedLoginPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { DEFAULT_WEBSITE_SETTINGS } from './lib/constants';
 import {
+  fetchActiveAnnouncements,
+  fetchActivePublicCampaigns,
   fetchApprovedTestimonials,
   fetchDestinations,
   fetchOffices,
@@ -26,12 +29,14 @@ import type {
   CargoRoute,
   DestinationPoint,
   Office,
+  PromotionCampaign,
+  SiteAnnouncement,
   Testimonial,
   Vehicle,
   WebsiteSettings,
 } from './types';
 
-type ViewMode = 'public' | 'login' | 'workspace' | 'invite';
+type ViewMode = 'public' | 'login' | 'register' | 'workspace' | 'invite';
 
 const AppShell: React.FC = () => {
   const { account, firebaseUser, loading, logout, refreshAccount } = useAuth();
@@ -43,7 +48,19 @@ const AppShell: React.FC = () => {
       return null;
     }
   });
-  const [view, setView] = useState<ViewMode>(() => (inviteToken ? 'invite' : 'public'));
+  const [registerPrefillEmail, setRegisterPrefillEmail] = useState('');
+  const [view, setView] = useState<ViewMode>(() => {
+    if (inviteToken) return 'invite';
+    try {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/register') return 'register';
+      if (p === '/login') return 'login';
+      if (p === '/customer/dashboard' || p === '/admin' || p === '/staff') return 'workspace';
+    } catch {
+      // ignore
+    }
+    return 'public';
+  });
   const [publicPage, setPublicPage] = useState<PublicPage>(() => {
     try {
       return resolvePublicPageFromPath(window.location.pathname) || 'home';
@@ -53,8 +70,22 @@ const AppShell: React.FC = () => {
   });
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
+  const navigateView = useCallback((nextView: ViewMode, path?: string) => {
+    setView(nextView);
+    if (path) {
+      try {
+        if (window.location.pathname !== path) {
+          window.history.pushState({ view: nextView }, '', path);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
   const handleNavigatePublic = useCallback((nextPage: PublicPage) => {
     setPublicPage(nextPage);
+    setView('public');
     try {
       const targetPath = PUBLIC_SEO_META[nextPage].path;
       if (window.location.pathname !== targetPath) {
@@ -73,6 +104,19 @@ const AppShell: React.FC = () => {
         if (t && t.trim()) {
           setInviteToken(t.trim());
           setView('invite');
+          return;
+        }
+        const p = window.location.pathname.replace(/\/+$/, '');
+        if (p === '/register') {
+          setView('register');
+          return;
+        }
+        if (p === '/login') {
+          setView('login');
+          return;
+        }
+        if (p === '/customer/dashboard' || p === '/admin' || p === '/staff') {
+          setView('workspace');
           return;
         }
         const matched = resolvePublicPageFromPath(window.location.pathname);
@@ -100,15 +144,21 @@ const AppShell: React.FC = () => {
   const [destinations, setDestinations] = useState<DestinationPoint[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
+  const [activeCampaigns, setActiveCampaigns] = useState<PromotionCampaign[]>([]);
+  const [activeAnnouncements, setActiveAnnouncements] = useState<SiteAnnouncement[]>([]);
+
+  const isAuthSignedIn = Boolean(firebaseUser);
 
   const loadPublicData = useCallback(async () => {
-    const [cfg, rt, off, dest, vh, tst] = await Promise.all([
+    const [cfg, rt, off, dest, vh, tst, camps, anns] = await Promise.all([
       fetchWebsiteSettings(),
       fetchRoutes(),
       fetchOffices(),
       fetchDestinations(),
       fetchVehicles(),
       fetchApprovedTestimonials(),
+      fetchActivePublicCampaigns(isAuthSignedIn),
+      fetchActiveAnnouncements(isAuthSignedIn),
     ]);
     setSettings(cfg);
     setRoutes(rt);
@@ -116,7 +166,9 @@ const AppShell: React.FC = () => {
     setDestinations(dest);
     setVehicles(vh);
     setTestimonials(tst);
-  }, []);
+    setActiveCampaigns(camps);
+    setActiveAnnouncements(anns);
+  }, [isAuthSignedIn]);
 
   useEffect(() => {
     void loadPublicData();
@@ -125,10 +177,16 @@ const AppShell: React.FC = () => {
   // If a user is authenticated and has a verified active account while on login screen,
   // route automatically to their role-assigned workspace.
   useEffect(() => {
-    if (!loading && view === 'login' && account && account.status === 'active') {
-      setView('workspace');
+    if (!loading && view === 'login' && account && account.status === 'active' && (firebaseUser?.emailVerified || account.role === 'staff')) {
+      const target =
+        account.role === 'customer'
+          ? '/customer/dashboard'
+          : account.role === 'staff'
+          ? '/staff'
+          : '/admin';
+      navigateView('workspace', target);
     }
-  }, [account, loading, view]);
+  }, [account, firebaseUser?.emailVerified, loading, view, navigateView]);
 
   useEffect(() => {
     if (view === 'public') {
@@ -137,6 +195,10 @@ const AppShell: React.FC = () => {
     }
     if (view === 'login') {
       applyPrivatePageSeo('Sign In');
+      return;
+    }
+    if (view === 'register') {
+      applyPrivatePageSeo('Create Customer Account');
       return;
     }
     if (view === 'invite') {
@@ -160,7 +222,7 @@ const AppShell: React.FC = () => {
         logoUrl={settings.logoUrl}
         onBackToSite={() => {
           try {
-            window.history.replaceState({}, '', window.location.pathname);
+            window.history.replaceState({}, '', '/');
           } catch {
             // ignore
           }
@@ -169,7 +231,7 @@ const AppShell: React.FC = () => {
         }}
         onComplete={async () => {
           try {
-            window.history.replaceState({}, '', window.location.pathname);
+            window.history.replaceState({}, '', '/staff');
           } catch {
             // ignore
           }
@@ -181,13 +243,32 @@ const AppShell: React.FC = () => {
     );
   }
 
+  if (view === 'register') {
+    return (
+      <CustomerRegisterPage
+        companyName={settings.companyName}
+        logoUrl={settings.logoUrl}
+        initialEmail={registerPrefillEmail}
+        onBack={() => handleNavigatePublic('home')}
+        onGoLogin={() => navigateView('login', '/login')}
+        onOpenTerms={() => handleNavigatePublic('terms')}
+        onOpenPrivacy={() => handleNavigatePublic('privacy')}
+        onVerifiedComplete={() => navigateView('workspace', '/customer/dashboard')}
+      />
+    );
+  }
+
   if (view === 'login') {
     return (
       <UnifiedLoginPage
         companyName={settings.companyName}
         logoUrl={settings.logoUrl}
-        onBack={() => setView('public')}
-        onAuthenticated={() => setView('workspace')}
+        onBack={() => handleNavigatePublic('home')}
+        onOpenRegister={() => {
+          setRegisterPrefillEmail('');
+          navigateView('register', '/register');
+        }}
+        onAuthenticated={() => navigateView('workspace', account?.role === 'customer' ? '/customer/dashboard' : undefined)}
       />
     );
   }
@@ -229,16 +310,19 @@ const AppShell: React.FC = () => {
         <UnifiedLoginPage
           companyName={settings.companyName}
           logoUrl={settings.logoUrl}
-          onBack={() => setView('public')}
-          onAuthenticated={() => setView('workspace')}
+          onBack={() => handleNavigatePublic('home')}
+          onOpenRegister={() => {
+            setRegisterPrefillEmail('');
+            navigateView('register', '/register');
+          }}
+          onAuthenticated={() => navigateView('workspace', account?.role === 'customer' ? '/customer/dashboard' : undefined)}
         />
       );
     }
 
     const handleSignOut = async () => {
       await logout();
-      setView('public');
-      setPublicPage('home');
+      handleNavigatePublic('home');
     };
 
     if (account.role === 'super_admin' || account.role === 'admin') {
@@ -269,6 +353,7 @@ const AppShell: React.FC = () => {
         account={account}
         settings={settings}
         routes={routes}
+        announcements={activeAnnouncements}
         onGoPublic={() => setView('public')}
         onLogout={() => void handleSignOut()}
       />
@@ -298,8 +383,21 @@ const AppShell: React.FC = () => {
       <PublicWebsite
         page={publicPage}
         onNavigate={handleNavigatePublic}
-        onOpenLogin={() => setView('login')}
-        onOpenWorkspace={() => setView('workspace')}
+        onOpenLogin={() => navigateView('login', '/login')}
+        onOpenRegister={(prefillEmail) => {
+          setRegisterPrefillEmail(prefillEmail || '');
+          navigateView('register', '/register');
+        }}
+        onOpenWorkspace={() =>
+          navigateView(
+            'workspace',
+            account?.role === 'customer'
+              ? '/customer/dashboard'
+              : account?.role === 'staff'
+              ? '/staff'
+              : '/admin'
+          )
+        }
         account={account}
         settings={settings}
         routes={routes}
@@ -307,6 +405,8 @@ const AppShell: React.FC = () => {
         destinations={destinations}
         vehicles={vehicles}
         testimonials={testimonials}
+        campaigns={activeCampaigns}
+        announcements={activeAnnouncements}
       />
     </>
   );

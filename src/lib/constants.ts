@@ -1,5 +1,9 @@
 import type {
+  AnnouncementType,
+  CampaignPlacement,
+  CampaignThemeAccent,
   OperatingCountry,
+  PromotionCampaign,
   ShipmentStatus,
   StaffDepartment,
   VehicleStatus,
@@ -16,6 +20,7 @@ export const ASSETS = {
   crossBorder: '/src/assets/images/service_cross_border_1798147158904.jpg',
   primeMover: '/src/assets/images/fleet_prime_mover_1798147157178.jpg',
   boxVan: '/src/assets/images/fleet_box_van_1798147159085.jpg',
+  christmasPoster: '/src/assets/images/kirenga_christmas_poster_1798196245929.jpg',
 } as const;
 
 export const OPERATING_COUNTRIES: {
@@ -368,3 +373,96 @@ export function downloadCsv(filename: string, rows: Record<string, any>[]): void
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+// -----------------------------------------------------------------------------
+// Dynamic Promotions & Announcements Defaults
+// -----------------------------------------------------------------------------
+export const DEFAULT_CAMPAIGN_CATEGORIES: {
+  name: string;
+  slug: string;
+  description: string;
+}[] = [
+  { name: 'Christmas Greetings', slug: 'christmas-greetings', description: 'Seasonal Christmas greetings and holiday wishes.' },
+  { name: 'New Year Greetings', slug: 'new-year-greetings', description: 'New Year wishes and upcoming-year commitments.' },
+  { name: 'Customer Appreciation', slug: 'customer-appreciation', description: 'Thank-you messages for valued clients and partners.' },
+  { name: 'Cargo Transportation Offers', slug: 'cargo-transportation-offers', description: 'Freight discounts, corridor offers, and rate promotions.' },
+  { name: 'Passenger Transport Announcements', slug: 'passenger-transport-announcements', description: 'Passenger transport schedules, offers, and updates.' },
+  { name: 'International Logistics', slug: 'international-logistics', description: 'Cross-border freight corridors and customs updates.' },
+  { name: 'Fleet Announcements', slug: 'fleet-announcements', description: 'New vehicles, upgrades, and capacity expansions.' },
+  { name: 'New Routes', slug: 'new-routes', description: 'Launch announcements for newly opened regional routes.' },
+  { name: 'Service Updates', slug: 'service-updates', description: 'Operating schedules, dispatch updates, and changes.' },
+  { name: 'Holiday Travel Announcements', slug: 'holiday-travel-announcements', description: 'Peak holiday scheduling and cutoff notices.' },
+  { name: 'Safety Announcements', slug: 'safety-announcements', description: 'Road safety, cargo packaging, and compliance notices.' },
+  { name: 'Company News', slug: 'company-news', description: 'Corporate milestones, depots, and leadership updates.' },
+  { name: 'General Notices', slug: 'general-notices', description: 'General customer advisories and important notices.' },
+];
+
+export const CAMPAIGN_PLACEMENT_OPTIONS: {
+  id: CampaignPlacement;
+  label: string;
+  description: string;
+}[] = [
+  { id: 'hero_banner', label: 'Homepage Hero Banner', description: 'Featured banner strip right beneath the main hero section.' },
+  { id: 'poster', label: 'Promotional Poster', description: 'Full aspect-ratio poster showcase on the homepage.' },
+  { id: 'announcement_bar', label: 'Announcement Bar', description: 'Slim top banner across public pages above the footer/nav.' },
+  { id: 'popup', label: 'Promotional Popup', description: 'Closable rounded modal shown once per visitor until dismissed.' },
+  { id: 'service_page', label: 'Service Page Promotions', description: 'Compact notice on Book, Track, Services, Fleet, and Destinations.' },
+];
+
+export const CAMPAIGN_THEME_OPTIONS: {
+  id: CampaignThemeAccent;
+  label: string;
+}[] = [
+  { id: 'navy_gold', label: 'Deep Navy & Gold (Festive Default)' },
+  { id: 'festive_red_gold', label: 'Festive Red, Navy & Gold' },
+  { id: 'maroon_gold', label: 'Kirenga Maroon & Gold' },
+  { id: 'black_gold', label: 'Signature Black & Gold' },
+];
+
+export const CAMPAIGN_CTA_TARGETS: {
+  value: string;
+  label: string;
+}[] = [
+  { value: 'book', label: 'BOOK CARGO (/book)' },
+  { value: 'track', label: 'TRACK SHIPMENT (/track)' },
+  { value: 'services', label: 'EXPLORE OUR SERVICES (/services)' },
+  { value: 'fleet', label: 'VIEW OUR FLEET (/fleet)' },
+  { value: 'destinations', label: 'EASTERN AFRICA NETWORK (/destinations)' },
+  { value: 'about', label: 'ABOUT KIRENGA (/about)' },
+  { value: 'contact', label: 'CONTACT US (/contact)' },
+];
+
+export const ANNOUNCEMENT_TYPES: AnnouncementType[] = [
+  'Operating Hours',
+  'Holiday Schedule',
+  'New Route',
+  'Shipment Delay',
+  'Service Availability',
+  'Public Holiday',
+  'Safety Notice',
+  'Customer Notice',
+];
+
+export const STARTER_CHRISTMAS_CAMPAIGN: Omit<
+  PromotionCampaign,
+  'id' | 'createdAt' | 'updatedAt' | 'createdByUid' | 'createdByEmail'
+> = {
+  title: 'Merry Christmas from Kirenga Cargo Carriers.',
+  message:
+    'To all our valued clients, thank you for trusting Kirenga Cargo Carriers. May this Christmas bring you joy, peace and prosperity. We appreciate your continued support and look forward to serving you in the coming year.',
+  category: 'Christmas Greetings',
+  imageUrls: [ASSETS.christmasPoster],
+  ctaLabel: 'BOOK CARGO',
+  ctaTarget: 'book',
+  placements: ['poster', 'announcement_bar', 'hero_banner'],
+  audience: 'public',
+  themeAccent: 'navy_gold',
+  priority: 100,
+  status: 'published',
+  enabled: true,
+  impressions: 0,
+  posterViews: 0,
+  buttonClicks: 0,
+  isStarterTemplate: true,
+};
+

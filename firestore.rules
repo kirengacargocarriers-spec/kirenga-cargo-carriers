@@ -197,10 +197,23 @@ service cloud.firestore {
         d.createdAt is timestamp;
     }
 
+    function isValidNotificationPrefs(np) {
+      return np is map &&
+        np.keys().hasOnly(['emailUpdates', 'shipmentAlerts', 'invoiceAlerts', 'marketing']) &&
+        (!('emailUpdates' in np) || np.emailUpdates is bool) &&
+        (!('shipmentAlerts' in np) || np.shipmentAlerts is bool) &&
+        (!('invoiceAlerts' in np) || np.invoiceAlerts is bool) &&
+        (!('marketing' in np) || np.marketing is bool);
+    }
+
     function isValidCustomer(d) {
       return d.keys().hasAll(['fullName', 'email', 'country', 'status', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['ownerUid', 'fullName', 'companyName', 'email', 'phone', 'country', 'city', 'address', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['uid', 'customerId', 'ownerUid', 'firstName', 'lastName', 'fullName', 'companyName', 'email', 'phone', 'country', 'city', 'address', 'profilePhotoUrl', 'status', 'accountStatus', 'emailVerified', 'notificationPreferences', 'marketingConsent', 'termsAccepted', 'privacyAccepted', 'consentTimestamp', 'createdAt', 'updatedAt']) &&
+        isOptStr(d, 'uid', 128) &&
+        isOptStr(d, 'customerId', 64) &&
         isOptStr(d, 'ownerUid', 128) &&
+        isOptStr(d, 'firstName', 80) &&
+        isOptStr(d, 'lastName', 80) &&
         isStr(d.fullName, 2, 120) &&
         isOptStr(d, 'companyName', 140) &&
         isStr(d.email, 3, 160) &&
@@ -208,7 +221,15 @@ service cloud.firestore {
         d.country in ['Kenya', 'Uganda', 'Tanzania', 'Rwanda', 'Democratic Republic of Congo'] &&
         isOptStr(d, 'city', 80) &&
         isOptStr(d, 'address', 240) &&
+        isOptStr(d, 'profilePhotoUrl', 600) &&
         d.status in ['active', 'suspended'] &&
+        (!('accountStatus' in d) || d.accountStatus in ['active', 'pending_verification', 'suspended']) &&
+        (!('emailVerified' in d) || d.emailVerified is bool) &&
+        (!('notificationPreferences' in d) || isValidNotificationPrefs(d.notificationPreferences)) &&
+        (!('marketingConsent' in d) || d.marketingConsent is bool) &&
+        (!('termsAccepted' in d) || d.termsAccepted is bool) &&
+        (!('privacyAccepted' in d) || d.privacyAccepted is bool) &&
+        (!('consentTimestamp' in d) || d.consentTimestamp is timestamp) &&
         d.createdAt is timestamp &&
         d.updatedAt is timestamp;
     }
@@ -610,7 +631,7 @@ service cloud.firestore {
         d.fileSize is number && d.fileSize > 0 && d.fileSize <= 12582912 &&
         isValidId(d.uploadedByUid) &&
         isOptStr(d, 'uploadedByEmail', 160) &&
-        d.category in ['branding_logo', 'branding_banner', 'profile_photo', 'booking_doc', 'shipment_photo', 'invoice_receipt', 'driver_doc', 'vehicle_media', 'pod', 'support_attachment'] &&
+        d.category in ['branding_logo', 'branding_banner', 'profile_photo', 'booking_doc', 'shipment_photo', 'invoice_receipt', 'driver_doc', 'vehicle_media', 'pod', 'support_attachment', 'promotion_media'] &&
         d.access in ['public', 'private'] &&
         isOptStr(d, 'bookingId', 128) &&
         isOptStr(d, 'shipmentId', 128) &&
@@ -650,7 +671,7 @@ service cloud.firestore {
         isValidTimestamp(incoming().updatedAt) &&
         (
           (isBootstrappedSuperAdmin() && incoming().role == 'super_admin' && incoming().status == 'active') ||
-          (isVerified() && isOwner(userId) && incoming().role == 'customer' && incoming().department == 'none' && incoming().status == 'active') ||
+          (isOwner(userId) && incoming().role == 'customer' && incoming().department == 'none' && incoming().status == 'active' && !('inviteId' in incoming()) && !('permissions' in incoming())) ||
           (isVerified() && isOwner(userId) && incoming().status == 'active' && hasValidInviteForRole(incoming())) ||
           (isOwner(userId) && hasValidStaffInvitation(incoming())) ||
           isAdmin()
@@ -712,14 +733,20 @@ service cloud.firestore {
       allow list: if isStaffOrAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
 
       allow create: if isValidId(customerId) &&
-        isVerified() &&
+        isSignedIn() &&
         isValidCustomer(incoming()) &&
         isValidTimestamp(incoming().createdAt) &&
         isValidTimestamp(incoming().updatedAt) &&
-        (isStaffOrAdmin() || incoming().ownerUid == request.auth.uid);
+        (
+          isStaffOrAdmin() ||
+          (incoming().ownerUid == request.auth.uid &&
+           incoming().email == request.auth.token.email &&
+           incoming().status == 'active' &&
+           (!('accountStatus' in incoming()) || incoming().accountStatus in ['active', 'pending_verification']))
+        );
 
       allow update: if isValidId(customerId) &&
-        isVerified() &&
+        isSignedIn() &&
         isValidCustomer(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) &&
@@ -728,10 +755,19 @@ service cloud.firestore {
           (existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
             incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'companyName', 'phone', 'country', 'city', 'address', 'updatedAt']))
+            incoming().email == existing().email &&
+            (!('customerId' in existing()) || incoming().customerId == existing().customerId) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'fullName', 'companyName', 'phone', 'country', 'city', 'address', 'profilePhotoUrl', 'notificationPreferences', 'marketingConsent', 'updatedAt']) ||
+              (isVerified() &&
+                existing().status == 'active' &&
+                incoming().emailVerified == true &&
+                incoming().accountStatus == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['emailVerified', 'accountStatus', 'updatedAt']))
+            ))
         );
 
-      allow delete: if isValidId(customerId) && isAdmin();
+      allow delete: if isValidId(customerId) && isSuperAdmin();
     }
 
     // -------------------------------------------------------------------------
@@ -771,9 +807,12 @@ service cloud.firestore {
     match /bookings/{bookingId} {
       allow get: if isValidId(bookingId) && (
         isStaffOrAdmin() ||
-        (isSignedIn() && existing().customerUid == request.auth.uid)
+        (isSignedIn() && existing().customerUid == request.auth.uid) ||
+        (isVerified() && (!('customerUid' in existing()) || existing().customerUid == '') && existing().senderEmail.lower() == request.auth.token.email.lower())
       );
-      allow list: if isStaffOrAdmin() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow list: if isStaffOrAdmin() ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid) ||
+        (isVerified() && (!('customerUid' in resource.data) || resource.data.customerUid == '') && resource.data.senderEmail == request.auth.token.email);
 
       allow create: if isValidId(bookingId) &&
         isValidBooking(incoming()) &&
@@ -800,7 +839,11 @@ service cloud.firestore {
           (existing().customerUid == request.auth.uid &&
             existing().status == 'Booking Received' &&
             incoming().status == 'Cancelled' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          ((!('customerUid' in existing()) || existing().customerUid == '') &&
+            existing().senderEmail.lower() == request.auth.token.email.lower() &&
+            incoming().customerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['customerUid', 'updatedAt']))
         );
 
       allow delete: if isValidId(bookingId) && isSuperAdmin();
@@ -812,11 +855,13 @@ service cloud.firestore {
     match /shipments/{shipmentId} {
       allow get: if isValidId(shipmentId) && (
         isStaffOrAdmin() ||
-        (isSignedIn() && (existing().customerUid == request.auth.uid || existing().assignedDriverUid == request.auth.uid))
+        (isSignedIn() && (existing().customerUid == request.auth.uid || existing().assignedDriverUid == request.auth.uid)) ||
+        (isVerified() && (!('customerUid' in existing()) || existing().customerUid == '') && ('senderEmail' in existing()) && existing().senderEmail.lower() == request.auth.token.email.lower())
       );
       allow list: if isStaffOrAdmin() ||
         (isSignedIn() && resource.data.customerUid == request.auth.uid) ||
-        (isSignedIn() && resource.data.assignedDriverUid == request.auth.uid);
+        (isSignedIn() && resource.data.assignedDriverUid == request.auth.uid) ||
+        (isVerified() && (!('customerUid' in resource.data) || resource.data.customerUid == '') && ('senderEmail' in resource.data) && resource.data.senderEmail == request.auth.token.email);
 
       allow create: if isValidId(shipmentId) &&
         isOpsOrDispatchOrAdmin() &&
@@ -846,7 +891,11 @@ service cloud.firestore {
             existing().status == 'Delivered' &&
             incoming().status == 'Delivery Confirmed' &&
             incoming().deliveryConfirmedByCustomer == true &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryConfirmedByCustomer', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryConfirmedByCustomer', 'updatedAt'])) ||
+          ((!('customerUid' in existing()) || existing().customerUid == '') &&
+            existing().senderEmail.lower() == request.auth.token.email.lower() &&
+            incoming().customerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['customerUid', 'updatedAt']))
         );
 
       allow delete: if isValidId(shipmentId) && isSuperAdmin();
@@ -1244,7 +1293,7 @@ service cloud.firestore {
         incoming().uploadedByUid == request.auth.uid &&
         isValidTimestamp(incoming().createdAt) &&
         (
-          !(incoming().category in ['branding_logo', 'branding_banner']) ||
+          !(incoming().category in ['branding_logo', 'branding_banner', 'promotion_media']) ||
           isAdmin()
         );
 
@@ -1254,7 +1303,7 @@ service cloud.firestore {
         isSignedIn() &&
         (
           isAdmin() ||
-          (existing().uploadedByUid == request.auth.uid && !(existing().category in ['branding_logo', 'branding_banner'])) ||
+          (existing().uploadedByUid == request.auth.uid && !(existing().category in ['branding_logo', 'branding_banner', 'promotion_media'])) ||
           (isOpsOrDispatchOrAdmin() && existing().category in ['vehicle_media', 'driver_doc', 'shipment_photo']) ||
           (isFinanceOrAdmin() && existing().category == 'invoice_receipt')
         );
@@ -1485,6 +1534,150 @@ service cloud.firestore {
         isValidTimestamp(incoming().createdAt);
       allow update: if isValidId(reportId) && isOpsOrDispatchOrAdmin();
       allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Dynamic Promotions & Announcements Management System
+    // -------------------------------------------------------------------------
+    function isValidCampaign(d) {
+      return d.keys().hasAll(['title', 'message', 'category', 'imageUrls', 'placements', 'audience', 'priority', 'status', 'enabled', 'impressions', 'posterViews', 'buttonClicks', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['title', 'message', 'category', 'imageUrls', 'ctaLabel', 'ctaTarget', 'placements', 'audience', 'themeAccent', 'priority', 'status', 'enabled', 'startDate', 'expiryDate', 'impressions', 'posterViews', 'buttonClicks', 'createdByUid', 'createdByEmail', 'isStarterTemplate', 'createdAt', 'updatedAt']) &&
+        isStr(d.title, 2, 160) &&
+        isStr(d.message, 2, 1500) &&
+        isStr(d.category, 2, 80) &&
+        d.imageUrls is list && d.imageUrls.size() <= 10 &&
+        isOptStr(d, 'ctaLabel', 60) &&
+        isOptStr(d, 'ctaTarget', 300) &&
+        d.placements is list && d.placements.size() >= 1 && d.placements.size() <= 5 &&
+        d.audience in ['public', 'customers_only'] &&
+        (!('themeAccent' in d) || d.themeAccent in ['navy_gold', 'maroon_gold', 'festive_red_gold', 'black_gold']) &&
+        d.priority is number && d.priority >= 0 && d.priority <= 1000 &&
+        d.status in ['draft', 'scheduled', 'published', 'disabled', 'expired'] &&
+        d.enabled is bool &&
+        isOptStr(d, 'startDate', 40) &&
+        isOptStr(d, 'expiryDate', 40) &&
+        d.impressions is number && d.impressions >= 0 &&
+        d.posterViews is number && d.posterViews >= 0 &&
+        d.buttonClicks is number && d.buttonClicks >= 0 &&
+        isOptStr(d, 'createdByUid', 128) &&
+        isOptStr(d, 'createdByEmail', 160) &&
+        isOptBool(d, 'isStarterTemplate') &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidCampaignMetricIncrement() {
+      return existing().status == 'published' &&
+        existing().enabled == true &&
+        (existing().audience == 'public' || isSignedIn()) &&
+        (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['impressions']) &&
+           incoming().impressions is number &&
+           incoming().impressions == existing().impressions + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['posterViews']) &&
+           incoming().posterViews is number &&
+           incoming().posterViews == existing().posterViews + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['buttonClicks']) &&
+           incoming().buttonClicks is number &&
+           incoming().buttonClicks == existing().buttonClicks + 1)
+        );
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && (
+        isAdmin() ||
+        (existing().status == 'published' && existing().enabled == true && existing().audience == 'public') ||
+        (isSignedIn() && existing().status == 'published' && existing().enabled == true && existing().audience == 'customers_only')
+      );
+      allow list: if isAdmin() ||
+        (resource.data.status == 'published' && resource.data.enabled == true && resource.data.audience == 'public') ||
+        (isSignedIn() && resource.data.status == 'published' && resource.data.enabled == true && resource.data.audience == 'customers_only');
+
+      allow create: if isValidId(campaignId) &&
+        isAdmin() &&
+        isValidCampaign(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(campaignId) && (
+        (isAdmin() &&
+          isValidCampaign(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt)) ||
+        isValidCampaignMetricIncrement()
+      );
+
+      allow delete: if isValidId(campaignId) && isAdmin();
+    }
+
+    function isValidCampaignCategory(d) {
+      return d.keys().hasAll(['name', 'slug', 'active', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['name', 'slug', 'description', 'isDefault', 'active', 'createdAt', 'updatedAt']) &&
+        isStr(d.name, 2, 80) &&
+        isStr(d.slug, 2, 90) &&
+        isOptStr(d, 'description', 240) &&
+        isOptBool(d, 'isDefault') &&
+        d.active is bool &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    match /campaign_categories/{categoryId} {
+      allow get, list: if isAdmin() || resource.data.active == true;
+      allow create: if isValidId(categoryId) &&
+        isAdmin() &&
+        isValidCampaignCategory(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+      allow update: if isValidId(categoryId) &&
+        isAdmin() &&
+        isValidCampaignCategory(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    function isValidAnnouncement(d) {
+      return d.keys().hasAll(['title', 'message', 'type', 'audience', 'priority', 'enabled', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['title', 'message', 'type', 'audience', 'priority', 'enabled', 'startDate', 'expiryDate', 'ctaLabel', 'ctaTarget', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isStr(d.title, 2, 160) &&
+        isStr(d.message, 2, 1200) &&
+        d.type in ['Operating Hours', 'Holiday Schedule', 'New Route', 'Shipment Delay', 'Service Availability', 'Public Holiday', 'Safety Notice', 'Customer Notice'] &&
+        d.audience in ['public', 'customers_only'] &&
+        d.priority is number && d.priority >= 0 && d.priority <= 1000 &&
+        d.enabled is bool &&
+        isOptStr(d, 'startDate', 40) &&
+        isOptStr(d, 'expiryDate', 40) &&
+        isOptStr(d, 'ctaLabel', 60) &&
+        isOptStr(d, 'ctaTarget', 300) &&
+        isOptStr(d, 'createdByUid', 128) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (
+        isAdmin() ||
+        (existing().enabled == true && existing().audience == 'public') ||
+        (isSignedIn() && existing().enabled == true && existing().audience == 'customers_only')
+      );
+      allow list: if isAdmin() ||
+        (resource.data.enabled == true && resource.data.audience == 'public') ||
+        (isSignedIn() && resource.data.enabled == true && resource.data.audience == 'customers_only');
+
+      allow create: if isValidId(announcementId) &&
+        isAdmin() &&
+        isValidAnnouncement(incoming()) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(announcementId) &&
+        isAdmin() &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow delete: if isValidId(announcementId) && isAdmin();
     }
   }
 }
